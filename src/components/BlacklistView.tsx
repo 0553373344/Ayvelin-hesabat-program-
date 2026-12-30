@@ -32,6 +32,7 @@ import { Customer, Sale } from "../types";
 import { formatCurrency, formatDateAZ } from "../utils/xlsEngine";
 import { formatPhoneNumber } from "../utils/phoneFormatter";
 import { formatDisplayOrderNumber } from "../utils/orderFormatter";
+import { exportWorkbookFile } from "../utils/nativeExport";
 
 const PREDEFINED_REASONS = [
   "Sifarişi çatdırılma zamanı qapıda ləğv etdi",
@@ -374,7 +375,7 @@ export default function BlacklistView() {
       const ws = XLSX.utils.json_to_sheet(dataToExport);
       const wb = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(wb, ws, "Qara Siyahı");
-      XLSX.writeFile(wb, `Ayvelin_Qara_Siyahi_${new Date().toISOString().split("T")[0]}.xlsx`);
+      await exportWorkbookFile(XLSX, wb, `Ayvelin_Qara_Siyahi_${new Date().toISOString().split("T")[0]}.xlsx`);
 
       addToast({
         type: "success",

@@ -25,6 +25,7 @@ import {
   Search
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
+import { apiUrl } from "../utils/apiConfig";
 
 interface Message {
   id: string;
@@ -135,7 +136,7 @@ Aşağıdakı hazır sorğulardan birini seçə və ya istədiyiniz mürəkkəb 
         description: e.description || e.recipient
       }));
 
-      const res = await fetch("/api/gemini/master-agent", {
+      const res = await fetch(apiUrl("/api/gemini/master-agent"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

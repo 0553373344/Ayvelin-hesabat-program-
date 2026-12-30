@@ -1,3 +1,4 @@
+import { Capacitor } from "@capacitor/core";
 import { initializeApp } from "firebase/app";
 import { 
   getAuth, 
@@ -69,6 +70,16 @@ export const googleSignInForDrive = async () => {
     if (error?.code === "auth/popup-closed-by-user" || error?.message?.includes("popup-closed-by-user")) {
       console.warn("User closed the Google sign-in popup:", error);
       throw new Error("Giriş pəncərəsi bağlandı. Zəhmət olmasa yenidən cəhd edin.");
+    }
+    if (
+      Capacitor.isNativePlatform() &&
+      (error?.code === "auth/popup-blocked" ||
+        error?.code === "auth/operation-not-supported-in-this-environment" ||
+        String(error?.message || "").includes("disallowed_useragent"))
+    ) {
+      throw new Error(
+        "Android tətbiqində Firestore bazası avtomatik işləyir və Google girişi tələb olunmur. Google Drive OAuth bağlantısı isə veb brauzer və ya Firebase Console-da native Android OAuth quraşdırması tələb edir."
+      );
     }
     console.error("OAuth sign in error:", error);
     throw error;

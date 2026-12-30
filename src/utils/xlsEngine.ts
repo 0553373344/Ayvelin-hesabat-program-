@@ -1,6 +1,7 @@
 import * as XLSX from "xlsx-js-style";
 import { Sale, Expense, Product, Courier, Customer } from "../types";
 import { getOrderReportingDate, getOrderReportingDateYMD, formatToBakuYMD, getBakuTodayYMD } from "./orderFormatter";
+import { exportWorkbookFile } from "./nativeExport";
 
 // Format currency as AZN ₼ (for browser UI display fallback)
 export const formatCurrency = (amount: number, currency = "₼") => {
@@ -174,7 +175,9 @@ export const exportToExcel = (
   }
 
   // File name: Ayvelin_Məlumatlar_DD.MM.YYYY.xlsx
-  XLSX.writeFile(wb, `Ayvelin_Məlumatlar_${todayStr}.xlsx`);
+  void exportWorkbookFile(XLSX, wb, `Ayvelin_Məlumatlar_${todayStr}.xlsx`).catch((err) => {
+    console.error("Excel export error:", err);
+  });
 };
 
 // Generates an empty model workbook for template downloads matching import structure
@@ -233,7 +236,9 @@ export const downloadTemplate = () => {
   styleSheet(wsProd);
   XLSX.utils.book_append_sheet(wb, wsProd, "Məhsullar");
 
-  XLSX.writeFile(wb, "Ayvelin_Şablon_Yüklə.xlsx");
+  void exportWorkbookFile(XLSX, wb, "Ayvelin_Şablon_Yüklə.xlsx").catch((err) => {
+    console.error("Template export error:", err);
+  });
 };
 
 // Simple column auto-sizing and workbook decoration helper

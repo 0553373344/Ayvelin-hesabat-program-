@@ -248,6 +248,26 @@ const httpServer = createHttpServer(app);
 const wss = new WebSocketServer({ server: httpServer, path: "/live" });
 
 app.use(compression());
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  const allowedOrigins = new Set([
+    "https://localhost",
+    "http://localhost",
+    "capacitor://localhost",
+    "ionic://localhost",
+  ]);
+  if (origin && (allowedOrigins.has(origin) || req.path.startsWith("/api/"))) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+    res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+  }
+  if (req.method === "OPTIONS" && req.path.startsWith("/api/")) {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
 app.use(express.json({ limit: "50mb" }));
 app.use(express.urlencoded({ limit: "50mb", extended: true }));
 

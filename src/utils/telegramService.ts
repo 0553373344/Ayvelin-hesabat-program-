@@ -1,6 +1,7 @@
 import { Sale } from "../types";
 import { db } from "../firebase";
 import { doc, getDoc, setDoc, updateDoc } from "firebase/firestore";
+import { apiUrl } from "./apiConfig";
 
 async function logTelegramAction(
   action: string,
@@ -26,13 +27,6 @@ async function logTelegramAction(
   } catch (err) {
     console.error("Failed to write telegram diagnostics log to Firestore:", err);
   }
-}
-
-function getApiUrl(path: string): string {
-  if (typeof window !== "undefined") {
-    return path;
-  }
-  return `http://localhost:3000${path}`;
 }
 
 /**
@@ -106,7 +100,7 @@ export async function sendTelegramNewOrder(sale: Sale): Promise<string | null> {
   };
 
   try {
-    const response = await fetch(getApiUrl("/api/telegram/send"), {
+    const response = await fetch(apiUrl("/api/telegram/send"), {
       method: "POST",
       headers: {
         "Content-Type": "application/json"
@@ -175,7 +169,7 @@ export async function syncOrderStatusToTelegram(
       
       const notificationText = `🔔 Sifariş Status Yenilənməsi\n\n🛍 Sifariş: #${sale.orderNumber || sale.id}\n👤 Müştəri: ${sale.customerName || "Simsiz Müştəri"}\n🔄 Status: ${displayOld} ➡️ ${displayNew}`;
       
-      const response = await fetch(getApiUrl("/api/telegram/send"), {
+      const response = await fetch(apiUrl("/api/telegram/send"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text: notificationText })
@@ -203,7 +197,7 @@ export async function syncOrderStatusToTelegram(
       text: updatedText
     };
 
-    const response = await fetch(getApiUrl("/api/telegram/edit"), {
+    const response = await fetch(apiUrl("/api/telegram/edit"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
@@ -254,7 +248,7 @@ export async function updateTelegramOrderDelivered(sale: Sale): Promise<boolean>
  */
 export async function verifyTelegramBotConnection(): Promise<{ success: boolean; botName?: string; error?: string }> {
   try {
-    const response = await fetch("/api/telegram/status");
+    const response = await fetch(apiUrl("/api/telegram/status"));
     if (!response.ok) {
       throw new Error(`HTTP Error: ${response.status}`);
     }
@@ -274,7 +268,7 @@ export async function sendTelegramTestMessage(text: string): Promise<{ success: 
   };
 
   try {
-    const response = await fetch("/api/telegram/test", {
+    const response = await fetch(apiUrl("/api/telegram/test"), {
       method: "POST",
       headers: {
         "Content-Type": "application/json"
@@ -319,7 +313,7 @@ export async function sendTelegramTestMessage(text: string): Promise<{ success: 
  */
 export async function sendTelegramReportTest(): Promise<{ success: boolean; error?: string }> {
   try {
-    const response = await fetch("/api/telegram/report-test", {
+    const response = await fetch(apiUrl("/api/telegram/report-test"), {
       method: "POST",
       headers: {
         "Content-Type": "application/json"
@@ -363,7 +357,7 @@ export async function sendTelegramReportTest(): Promise<{ success: boolean; erro
  */
 export async function triggerTelegramManualSync(): Promise<{ success: boolean; processedCount: number; duplicatedCount: number; info?: string; error?: string }> {
   try {
-    const response = await fetch("/api/telegram/manual-check", {
+    const response = await fetch(apiUrl("/api/telegram/manual-check"), {
       method: "POST",
       headers: {
         "Content-Type": "application/json"

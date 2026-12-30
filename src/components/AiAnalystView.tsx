@@ -22,6 +22,7 @@ import { motion, AnimatePresence } from "motion/react";
 import LiveVoiceModal from "./LiveVoiceModal";
 import MapsGroundingView from "./MapsGroundingView";
 import MasterDataAgentView from "./MasterDataAgentView";
+import { apiUrl, isNativeWithoutBackend } from "../utils/apiConfig";
 
 export default function AiAnalystView() {
   const { sales, expenses, products, couriers, settings } = useData();
@@ -73,7 +74,7 @@ export default function AiAnalystView() {
     setCopied(false);
 
     try {
-      const res = await fetch("/api/gemini/analyst", {
+      const res = await fetch(apiUrl("/api/gemini/analyst"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ prompt: textToSend })
@@ -86,7 +87,11 @@ export default function AiAnalystView() {
       }
     } catch (err) {
       console.error(err);
-      setAnswer("Sistemlə əlaqə qurularkən şəbəkə xətası baş verdi.");
+      if (isNativeWithoutBackend()) {
+        setAnswer("AI xidməti üçün server ünvanı təyin edilməyib. Zəhmət olmasa 'Səlahiyyətli İdarəetmə' bölməsindəki 'Android / Mobil Server Bağlantısı' hissəsində server URL-ni daxil edin.");
+      } else {
+        setAnswer("Sistemlə əlaqə qurularkən şəbəkə xətası baş verdi.");
+      }
     } finally {
       setLoading(false);
     }

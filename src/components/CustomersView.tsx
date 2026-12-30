@@ -2,6 +2,7 @@ import React, { useState, useMemo, useRef, useEffect } from "react";
 import { useData } from "../context/DataContext";
 import { useLocation } from "react-router-dom";
 import { motion, AnimatePresence } from "motion/react";
+import { exportWorkbookFile, printOrShareHtmlDocument } from "../utils/nativeExport";
 import { 
   Users, 
   UserCheck, 
@@ -835,14 +836,12 @@ export default function CustomersView() {
     const ws = XLSX.utils.json_to_sheet(dataForExcel);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Müştərilər");
-    XLSX.writeFile(wb, `CRM_Müştəri_Portfeli_${new Date().toISOString().substring(0,10)}.xlsx`);
+    await exportWorkbookFile(XLSX, wb, `CRM_Müştəri_Portfeli_${new Date().toISOString().substring(0,10)}.xlsx`);
   };
 
   // LOCAL PDF DOSSIER PRINT TRIGGER
   const handlePrintDossier = () => {
     if (!selectedCustomer) return;
-    const printWindow = window.open("", "_blank");
-    if (!printWindow) return;
 
     const itemsHTML = selectedCustomer.salesHistory.map(s => `
       <tr style="border-bottom: 1px solid #e2e8f0;">
@@ -856,7 +855,7 @@ export default function CustomersView() {
 
     const tagsHTML = (selectedCustomer.tags || []).map(t => `<span style="background: #f0fdf4; border: 1px solid #bbf7d0; color: #166534; padding: 2px 6px; border-radius: 4px; font-size: 10px; font-weight: bold; margin-right: 5px;">${t}</span>`).join("");
 
-    printWindow.document.write(`
+    const html = `
       <html>
         <head>
           <title>Müştəri Dosyesi - ${selectedCustomer.name}</title>
@@ -931,8 +930,12 @@ export default function CustomersView() {
           </div>
         </body>
       </html>
-    `);
-    printWindow.document.close();
+    `;
+    void printOrShareHtmlDocument(
+      html,
+      `Müştəri Dosyesi - ${selectedCustomer.name}`,
+      `Musteri_Dosyesi_${selectedCustomer.name}`
+    ).catch((err) => console.error("Print/Share dossier error:", err));
   };
 
   // -------------------------------------------------------------

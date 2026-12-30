@@ -4,6 +4,9 @@ import { DataProvider, useData } from "./context/DataContext";
 import ProfileMenu from "./components/ProfileMenu";
 import BottomNavBar from "./components/BottomNavBar";
 import GlobalSearchBar from "./components/GlobalSearchBar";
+import AllSectionsPopover from "./components/AllSectionsPopover";
+import { discoverBackendUrlFromFirestore } from "./utils/apiConfig";
+import { hideSplashScreen, registerAndroidBackHandler } from "./utils/androidBridge";
 
 // Lazy-loaded views for instant initial load & code-splitting
 const DashboardView = React.lazy(() => import("./components/DashboardView"));
@@ -150,7 +153,7 @@ const viewImports: Record<string, () => Promise<any>> = {
 };
 
 function MainAppShell() {
-  const { settings, isNewOrderOpen, setIsNewOrderOpen } = useData();
+  const { settings, isNewOrderOpen, setIsNewOrderOpen, addToast } = useData();
   const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
   const location = useLocation();
@@ -189,6 +192,35 @@ function MainAppShell() {
   const activeTab = tabRegistry.some(t => t.id === rawPath) ? rawPath : "dashboard";
 
   useEffect(() => {
+    void discoverBackendUrlFromFirestore();
+    void hideSplashScreen();
+  }, []);
+
+  useEffect(() => {
+    return registerAndroidBackHandler(
+      () => {
+        if (activeTab !== "dashboard") {
+          const histIdx = typeof window !== "undefined" ? (window.history.state?.idx ?? 0) : 0;
+          if (histIdx > 0) {
+            navigate(-1);
+          } else {
+            navigate("/dashboard", { replace: true });
+          }
+          return true;
+        }
+        return false;
+      },
+      () => {
+        addToast({
+          type: "info",
+          title: "Tətbiqdən Çıxış",
+          content: "Çıxmaq üçün geri düyməsinə yenidən basın."
+        });
+      }
+    );
+  }, [activeTab, navigate, addToast]);
+
+  useEffect(() => {
     if (location.pathname === "/" || location.pathname === "") {
       navigate("/dashboard", { replace: true });
     }
@@ -209,11 +241,18 @@ function MainAppShell() {
   const ActiveIcon = activeItem?.icon;
 
   return (
-    <div className="h-screen w-full bg-canvas text-ink flex overflow-hidden font-sans select-none antialiased">
-      <div className="flex-1 flex flex-col h-screen overflow-hidden w-full">
+    <div
+      className="h-dvh w-full bg-canvas text-ink flex overflow-hidden font-sans select-none antialiased"
+      style={{
+        paddingTop: "var(--app-safe-top)",
+        paddingLeft: "var(--app-safe-left)",
+        paddingRight: "var(--app-safe-right)",
+      }}
+    >
+      <div className="flex-1 flex flex-col h-full overflow-hidden w-full">
 
         {/* Header */}
-        <header className="h-16 flex items-center justify-between px-4 sm:px-6 z-20 shrink-0 gap-3">
+        <header className="h-16 flex items-center justify-between px-3 sm:px-6 z-20 shrink-0 gap-2 sm:gap-3">
           <button
             type="button"
             onClick={() => navigate("/dashboard")}
@@ -240,8 +279,11 @@ function MainAppShell() {
             <GlobalSearchBar />
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <AllSectionsPopover />
             <button
+              type="button"
+              aria-label="Mövzunu dəyiş"
               onClick={toggleTheme}
               title="Mövzunu dəyiş"
               className="w-10 h-10 flex items-center justify-center bg-white rounded-full text-ink shadow-xs"
@@ -257,7 +299,7 @@ function MainAppShell() {
         {/* Section chips */}
         <nav
           aria-label="Əsas Bölmələr"
-          className="px-4 sm:px-6 pb-3 flex items-center z-10 shrink-0 overflow-x-auto scrollbar-none"
+          className="px-3 sm:px-6 pb-3 flex items-center z-10 shrink-0 overflow-x-auto scrollbar-none"
         >
           <div ref={navScrollRef} className="flex items-center gap-2 shrink-0">
             {tabRegistry.map((tab) => {
@@ -282,7 +324,10 @@ function MainAppShell() {
         </nav>
 
         {/* Active view */}
-        <main className="flex-1 overflow-y-auto px-3 sm:px-6 pb-28 lg:pb-8">
+        <main
+          className="flex-1 overflow-y-auto px-3 sm:px-6 pb-[calc(6.5rem+var(--app-safe-bottom))] lg:pb-[calc(2rem+var(--app-safe-bottom))]"
+          style={{ scrollPaddingBottom: "calc(6rem + var(--app-safe-bottom))" }}
+        >
           <Suspense
             fallback={
               <div className="flex flex-col items-center justify-center min-h-[300px] w-full text-slate-500 gap-3 py-16">
@@ -315,7 +360,13 @@ function DataProviderToastPortal() {
   const { toasts, removeToast } = useData();
 
   return (
-    <div className="fixed bottom-4 right-4 z-50 pointer-events-none space-y-2 flex flex-col items-end">
+    <div
+      className="fixed bottom-24 lg:bottom-4 right-4 z-50 pointer-events-none space-y-2 flex flex-col items-end"
+      style={{
+        marginBottom: "var(--app-safe-bottom)",
+        marginRight: "var(--app-safe-right)",
+      }}
+    >
       <AnimatePresence>
         {toasts.map((t) => (
           <motion.div

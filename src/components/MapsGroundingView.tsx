@@ -15,6 +15,7 @@ import {
   MapPinned
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
+import { apiUrl, isNativeWithoutBackend } from "../utils/apiConfig";
 
 export default function MapsGroundingView() {
   const [prompt, setPrompt] = useState("");
@@ -80,7 +81,7 @@ export default function MapsGroundingView() {
     const coords = userLocation || cityCoordinates[city] || cityCoordinates["Bakı"];
 
     try {
-      const res = await fetch("/api/gemini/maps-grounding", {
+      const res = await fetch(apiUrl("/api/gemini/maps-grounding"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -99,7 +100,11 @@ export default function MapsGroundingView() {
       }
     } catch (err) {
       console.error("[MapsGroundingView] Search error:", err);
-      setResultText("Serverlə əlaqə saxlanarkən xəta yarandı.");
+      if (isNativeWithoutBackend()) {
+        setResultText("Xəritə AI xidməti üçün server ünvanı təyin edilməyib. 'Səlahiyyətli İdarəetmə' bölməsindən server URL-ni daxil edin.");
+      } else {
+        setResultText("Serverlə əlaqə saxlanarkən xəta yarandı.");
+      }
     } finally {
       setLoading(false);
     }

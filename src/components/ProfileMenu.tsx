@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { useData } from "../context/DataContext";
+import { Capacitor } from "@capacitor/core";
 import { auth, googleProvider, signInWithPopup, signOut } from "../firebase";
 
 interface ProfileMenuProps {
@@ -47,10 +48,17 @@ export default function ProfileMenu({ onNavigate }: ProfileMenuProps) {
       }
     } catch (error: any) {
       if (error?.code !== "auth/popup-closed-by-user" && !error?.message?.includes("popup-closed-by-user")) {
+        const isNativeOAuthError =
+          Capacitor.isNativePlatform() &&
+          (error?.code === "auth/popup-blocked" ||
+            error?.code === "auth/operation-not-supported-in-this-environment" ||
+            String(error?.message || "").includes("disallowed_useragent"));
         addToast({
           type: "warning",
-          title: "Giriş Xətası",
-          content: "Sistemə daxil olmaq mümkün olmadı. Yenidən cəhd edin."
+          title: isNativeOAuthError ? "Android OAuth Məhdudiyyəti" : "Giriş Xətası",
+          content: isNativeOAuthError
+            ? "Firestore bazası avtomatik aktivdir. Google hesabı ilə giriş üçün veb brauzerdən və ya Firebase Console-da native Android OAuth ayarından istifadə edin."
+            : "Sistemə daxil olmaq mümkün olmadı. Yenidən cəhd edin."
         });
       }
     }

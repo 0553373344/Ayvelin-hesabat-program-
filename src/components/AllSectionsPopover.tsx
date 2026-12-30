@@ -87,24 +87,19 @@ export default function AllSectionsPopover() {
       {/* Reliable click-outside transparent backdrop */}
       {isOpen && (
         <div 
-          className="fixed inset-0 z-40 bg-black/10-[1px]" 
+          className="fixed inset-0 z-40 bg-black/15 backdrop-blur-[1px]" 
           onClick={() => setIsOpen(false)} 
         />
       )}
 
       <button
         type="button"
+        aria-label="Bütün Bölmələr"
         onClick={() => setIsOpen(!isOpen)}
-        className="relative z-40 flex items-center justify-center w-[38px] h-[38px] rounded-full text-white cursor-pointer transition-transform active:scale-90 select-none"
-        style={{
-          background: "rgba(255, 255, 255, 0.08)",
-          border: "1px solid rgba(255, 255, 255, 0.1)",
-        }}
-        onMouseEnter={(e) => e.currentTarget.style.background = "rgba(255, 255, 255, 0.14)"}
-        onMouseLeave={(e) => e.currentTarget.style.background = "rgba(255, 255, 255, 0.08)"}
+        className="relative z-40 flex items-center justify-center w-10 h-10 bg-white rounded-full text-ink shadow-xs cursor-pointer transition-transform active:scale-90 select-none"
         title="Bütün Bölmələr"
       >
-        <LayoutGrid className="w-[18px] h-[18px] text-slate-800 dark:text-white" />
+        <LayoutGrid className="w-[18px] h-[18px]" />
       </button>
 
       <AnimatePresence>
@@ -114,9 +109,9 @@ export default function AllSectionsPopover() {
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.94, y: -8 }}
             transition={{ duration: 0.15, ease: "easeOut" }}
-            className="absolute top-[48px] left-0 w-[240px] z-50 flex flex-col overflow-hidden text-white"
+            className="absolute top-[48px] right-0 w-[250px] z-50 flex flex-col overflow-hidden text-white"
             style={{
-              maxHeight: "75vh",
+              maxHeight: "75dvh",
               background: "rgba(14, 28, 14, 0.97)",
               border: "1px solid rgba(255, 255, 255, 0.08)",
               borderRadius: "18px",

@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from "react";
 import { useData } from "../context/DataContext";
 import { useLocation } from "react-router-dom";
 import { motion, AnimatePresence } from "motion/react";
+import { apiUrl } from "../utils/apiConfig";
 import { 
   Plus, 
   Search, 
@@ -408,7 +409,7 @@ export default function SalesView() {
 
     setIsAiLoading(true);
     try {
-      const response = await fetch("/api/gemini/parse-order", {
+      const response = await fetch(apiUrl("/api/gemini/parse-order"), {
         method: "POST",
         headers: {
           "Content-Type": "application/json",

@@ -22,9 +22,21 @@ import {
   Send,
   ShieldAlert,
   CheckCircle,
-  FileText
+  FileText,
+  Smartphone
 } from "lucide-react";
+import { Capacitor } from "@capacitor/core";
 import { exportToExcel, downloadTemplate, formatCurrency } from "../utils/xlsEngine";
+import { exportTextFile } from "../utils/nativeExport";
+import {
+  apiUrl,
+  getApiBaseUrl,
+  getApiBaseUrlSource,
+  getManualApiBaseUrl,
+  setManualApiBaseUrl,
+  clearManualApiBaseUrl,
+  discoverBackendUrlFromFirestore
+} from "../utils/apiConfig";
 import * as XLSX from "xlsx-js-style";
 import { googleSignInForDrive, db, handleFirestoreError, OperationType } from "../firebase";
 import { collection, query, orderBy, limit, onSnapshot } from "firebase/firestore";
@@ -78,6 +90,70 @@ export default function SettingsView() {
   const [wbProducts, setWbProducts] = useState(true);
   const [wbCouriers, setWbCouriers] = useState(true);
   const [wbCustomers, setWbCustomers] = useState(true);
+
+  // Android / Mobile Server Connection Settings
+  const [mobileServerUrl, setMobileServerUrl] = useState(() => getManualApiBaseUrl());
+  const [activeServerUrl, setActiveServerUrl] = useState(() => getApiBaseUrl());
+  const [activeServerSource, setActiveServerSource] = useState<"manual" | "env" | "firestore" | "none">(() => getApiBaseUrlSource());
+  const [testingMobileServer, setTestingMobileServer] = useState(false);
+  const [mobileServerStatus, setMobileServerStatus] = useState<{ ok: boolean; msg: string } | null>(null);
+  const isNativeApp = Capacitor.isNativePlatform();
+
+  const refreshMobileServerInfo = () => {
+    setActiveServerUrl(getApiBaseUrl());
+    setActiveServerSource(getApiBaseUrlSource());
+  };
+
+  const handleSaveMobileServer = (e: React.FormEvent) => {
+    e.preventDefault();
+    const saved = setManualApiBaseUrl(mobileServerUrl);
+    setMobileServerUrl(saved);
+    refreshMobileServerInfo();
+    setMobileServerStatus({
+      ok: true,
+      msg: saved
+        ? `Server ünvanı yadda saxlanıldı: ${saved}`
+        : "Fərdi ünvan təmizləndi. Avtomatik kəşf rejiminə qayıdıldı."
+    });
+  };
+
+  const handleClearMobileServer = async () => {
+    clearManualApiBaseUrl();
+    setMobileServerUrl("");
+    await discoverBackendUrlFromFirestore();
+    refreshMobileServerInfo();
+    setMobileServerStatus({
+      ok: true,
+      msg: "Fərdi ünvan silindi. Firestore avtomatik URL yoxlanıldı."
+    });
+  };
+
+  const handleTestMobileServer = async () => {
+    setTestingMobileServer(true);
+    setMobileServerStatus(null);
+    try {
+      const targetUrl = apiUrl("/api/telegram/status");
+      const res = await fetch(targetUrl);
+      if (res.ok) {
+        setMobileServerStatus({
+          ok: true,
+          msg: `✓ Server əlçatandır (${targetUrl}).`
+        });
+      } else {
+        setMobileServerStatus({
+          ok: false,
+          msg: `Server HTTP ${res.status} qaytardı (${targetUrl}).`
+        });
+      }
+    } catch (err: any) {
+      setMobileServerStatus({
+        ok: false,
+        msg: `Serverə qoşulmaq mümkün olmadı: ${err?.message || String(err)}`
+      });
+    } finally {
+      setTestingMobileServer(false);
+    }
+  };
 
   // Telegram Bot Token and Chat ID integration
   const [telegramBotToken, setTelegramBotToken] = useState("");
@@ -887,13 +963,11 @@ export default function SettingsView() {
         : "Heç bir xəta yaxud uyğunsuzluq qeydə alınmadı. İdxal əməliyyatı tamamilə uğurludur!"
     ].join("\n");
 
-    const blob = new Blob([reportText], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `Ayvelin_İmport_Xəta_Hesabatı_${Date.now()}.txt`;
-    link.click();
-    URL.revokeObjectURL(url);
+    void exportTextFile(
+      reportText,
+      `Ayvelin_İmport_Xəta_Hesabatı_${Date.now()}.txt`,
+      "text/plain;charset=utf-8"
+    ).catch((err) => console.error("Report export error:", err));
   };
 
   // Wipe warning
@@ -1677,6 +1751,99 @@ export default function SettingsView() {
             )}
           </div>
         )}
+      </div>
+
+      {/* 5.0 ANDROID / MOBILE SERVER CONNECTION */}
+      <div id="settings_mobile_server" className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <div className="p-2 bg-indigo-50 text-indigo-700 rounded-xl">
+              <Smartphone className="w-5 h-5 text-indigo-600" />
+            </div>
+            <div>
+              <h4 className="font-bold text-slate-800 text-sm">Android / Mobil Server Bağlantısı</h4>
+              <p className="text-[10px] text-slate-400">
+                AI analitika, canlı səsli köməkçi və Telegram API sorğuları üçün uzaq server ünvanı
+              </p>
+            </div>
+          </div>
+          <span className={`self-start sm:self-auto text-[10px] font-semibold px-2.5 py-1 rounded-full ${isNativeApp ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>
+            {isNativeApp ? "Android Tətbiqi" : "Veb Brauzer"}
+          </span>
+        </div>
+
+        <div className="bg-slate-50 p-3 rounded-2xl border border-slate-100 text-[11px] text-slate-600 space-y-1">
+          <p>
+            <b>Aktiv server ünvanı:</b>{" "}
+            <span className="font-mono break-all">
+              {activeServerUrl || (isNativeApp ? "Təyin edilməyib" : "Cari domen (relativ /api)")}
+            </span>
+          </p>
+          <p className="text-[10px] text-slate-500">
+            Mənbə:{" "}
+            {activeServerSource === "manual"
+              ? "Əl ilə daxil edilib"
+              : activeServerSource === "env"
+              ? "Build konfiqurasiyası (VITE_API_BASE_URL)"
+              : activeServerSource === "firestore"
+              ? "Firestore avtomatik kəşf (settings/telegram_polling.appUrl)"
+              : "Standart (veb host)"}
+          </p>
+        </div>
+
+        <form onSubmit={handleSaveMobileServer} className="space-y-3 text-xs">
+          <div className="space-y-1">
+            <label className="text-[10px] font-bold text-slate-500 uppercase">
+              Fərdi Server Ünvanı (İstəyə bağlı)
+            </label>
+            <input
+              type="text"
+              placeholder="Məs: https://ayvelin-server.run.app"
+              value={mobileServerUrl}
+              onChange={(e) => setMobileServerUrl(e.target.value)}
+              className="w-full bg-slate-50 border border-slate-200 px-3.5 py-2.5 rounded-xl outline-none focus:border-indigo-500 focus:bg-white transition-all text-slate-800 font-mono text-xs"
+            />
+            <p className="text-[10px] text-slate-400">
+              Boş saxladıqda sistem Firestore-dakı canlı server ünvanını avtomatik istifadə edir. Əsas biznes məlumatları (satışlar, müştərilər, məhsullar, xərclər) birbaşa Firestore-dan işləyir.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="submit"
+              className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 transition-all"
+            >
+              <Check className="w-3.5 h-3.5" />
+              Yadda Saxla
+            </button>
+            <button
+              type="button"
+              onClick={handleTestMobileServer}
+              disabled={testingMobileServer}
+              className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold rounded-xl text-xs flex items-center gap-1.5 transition-all disabled:opacity-50"
+            >
+              {testingMobileServer ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <CheckCircle2 className="w-3.5 h-3.5" />
+              )}
+              Bağlantını Yoxla
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleClearMobileServer()}
+              className="px-4 py-2.5 bg-slate-50 hover:bg-slate-100 text-slate-600 font-semibold rounded-xl text-xs transition-all"
+            >
+              Sıfırla (Avtomatik)
+            </button>
+          </div>
+
+          {mobileServerStatus && (
+            <p className={`text-[11px] font-semibold ${mobileServerStatus.ok ? "text-emerald-600" : "text-rose-600"}`}>
+              {mobileServerStatus.msg}
+            </p>
+          )}
+        </form>
       </div>
 
       {/* 5A. TELEGRAM BOT CREDENTIALS */}
