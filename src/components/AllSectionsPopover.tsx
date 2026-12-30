@@ -15,7 +15,9 @@ import {
   SlidersHorizontal, 
   ShieldCheck,
   ShieldAlert,
-  Gift
+  Gift,
+  Bot,
+  MessageCircle
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 
@@ -24,6 +26,8 @@ const sections = [
     category: "BİZNES",
     items: [
       { id: "dashboard", label: "Dashboard", route: "/dashboard", icon: Home },
+      { id: "agents", label: "Nəzarət Agentləri (Hesabatlar)", route: "/agents", icon: Bot },
+      { id: "whatsapp", label: "WhatsApp Mesaj Mərkəzi", route: "/whatsapp", icon: MessageCircle },
       { id: "sales", label: "Satışlar (Sifarişlər)", route: "/sales", icon: ShoppingCart },
       { id: "products", label: "Anbar Məhsulları", route: "/products", icon: Package },
       { id: "customers", label: "Müştəri Portfeli", route: "/customers", icon: Users },

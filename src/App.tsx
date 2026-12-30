@@ -28,6 +28,8 @@ const AiAnalystView = React.lazy(() => import("./components/AiAnalystView"));
 const SalesAuditView = React.lazy(() => import("./components/SalesAuditView"));
 const LoyaltyProgramView = React.lazy(() => import("./components/LoyaltyProgramView"));
 const BlacklistView = React.lazy(() => import("./components/BlacklistView"));
+const MonitoringAgentsView = React.lazy(() => import("./components/MonitoringAgentsView"));
+const WhatsAppCenterView = React.lazy(() => import("./components/WhatsAppCenterView"));
 
 import { 
   Building2, 
@@ -60,7 +62,9 @@ import {
   ShoppingBag,
   User,
   AlertTriangle,
-  ShieldAlert
+  ShieldAlert,
+  Bot,
+  MessageCircle
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 
@@ -125,6 +129,8 @@ const HeaderClock = React.memo(function HeaderClock() {
 // View component map for instant preserved tab switching
 const viewComponents: Record<string, React.LazyExoticComponent<React.ComponentType<any>>> = {
   dashboard: DashboardView,
+  agents: MonitoringAgentsView,
+  whatsapp: WhatsAppCenterView,
   "ai-analyst": AiAnalystView,
   sales: SalesView,
   "sales-audit": SalesAuditView,
@@ -142,6 +148,8 @@ const viewComponents: Record<string, React.LazyExoticComponent<React.ComponentTy
 
 const viewImports: Record<string, () => Promise<any>> = {
   dashboard: () => import("./components/DashboardView"),
+  agents: () => import("./components/MonitoringAgentsView"),
+  whatsapp: () => import("./components/WhatsAppCenterView"),
   "ai-analyst": () => import("./components/AiAnalystView"),
   sales: () => import("./components/SalesView"),
   "sales-audit": () => import("./components/SalesAuditView"),
@@ -209,6 +217,8 @@ function MainAppShell() {
   // Tabs layout registries - soldan sağa məntiqi ardıcıllıqla sıralanmış
   const tabRegistry = [
     { id: "dashboard", label: "Dashboard", category: "Biznes", icon: Home },
+    { id: "agents", label: "Nəzarət Agentləri", category: "Biznes", icon: Bot },
+    { id: "whatsapp", label: "WhatsApp Mesajlar", category: "Biznes", icon: MessageCircle },
     { id: "sales", label: "Satışlar (Sifarişlər)", category: "Biznes", icon: ShoppingCart },
     { id: "products", label: "Anbar Məhsulları", category: "Biznes", icon: Package },
     { id: "customers", label: "Müştəri Portfeli", category: "Biznes", icon: Users },

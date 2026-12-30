@@ -1,65 +1,43 @@
 import React, { useState, useMemo } from "react";
 import { useNavigate } from "react-router-dom";
-import { Bell, Package, Clock, CheckCircle2, ArrowRight, X } from "lucide-react";
+import { Bell, AlertOctagon, AlertTriangle, CheckCircle2, ArrowRight, X, Bot } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { useData } from "../context/DataContext";
-
-interface AlertItem {
-  id: string;
-  severity: "warning" | "danger" | "info";
-  title: string;
-  subtitle: string;
-  route: string;
-  kind: "stock" | "pending";
-}
+import { runAllMonitoringAgents } from "../utils/agentEngine";
 
 export default function NotificationCenter() {
-  const { products, sales, settings } = useData();
+  const { products, sales, expenses, customers, couriers, stockTransfers, settings } = useData();
   const navigate = useNavigate();
   const [isOpen, setIsOpen] = useState(false);
 
-  const alerts = useMemo<AlertItem[]>(() => {
-    const list: AlertItem[] = [];
-    const defaultThreshold = settings.lowStockThreshold || 5;
-
-    // 1. Low / out-of-stock products
-    for (const p of products) {
-      const limit = typeof p.lowStockThreshold === "number" && p.lowStockThreshold > 0
-        ? p.lowStockThreshold
-        : defaultThreshold;
-      if (p.stock <= limit) {
-        list.push({
-          id: `stock_${p.id}`,
-          severity: p.stock <= 0 ? "danger" : "warning",
-          title: p.stock <= 0 ? `Stok tükənib: ${p.name}` : `Aşağı stok: ${p.name}`,
-          subtitle: `Mövcud qalıq: ${p.stock} ədəd (Limit: ${limit})`,
-          route: `/products?q=${encodeURIComponent(p.SKU || p.name)}`,
-          kind: "stock",
-        });
-      }
-    }
-
-    // 2. Overdue pending orders (> 24h)
-    const now = Date.now();
-    const overduePending = sales.filter((s) => {
-      if (s.status !== "gözləyir") return false;
-      const createdMs = new Date(s.createdAt).getTime();
-      return !isNaN(createdMs) && now - createdMs > 24 * 60 * 60 * 1000;
+  const { alerts, overallScore } = useMemo(() => {
+    const bundle = runAllMonitoringAgents({
+      sales,
+      expenses,
+      customers,
+      products,
+      couriers,
+      stockTransfers,
+      settings,
+      period: "month",
     });
 
-    if (overduePending.length > 0) {
-      list.push({
-        id: "overdue_pending_summary",
-        severity: overduePending.length >= 5 ? "danger" : "warning",
-        title: `${overduePending.length} sifariş 24 saatdan çoxdur gözləyir`,
-        subtitle: `Ən köhnə: #${overduePending[overduePending.length - 1]?.orderNumber || ""} (${overduePending[overduePending.length - 1]?.customerName || ""})`,
-        route: "/sales",
-        kind: "pending",
-      });
-    }
+    const items = bundle.agents.flatMap((agent) =>
+      agent.findings
+        .filter((f) => f.severity === "critical" || f.severity === "warning")
+        .map((f) => ({
+          id: `${agent.id}_${f.id}`,
+          agentName: agent.shortName,
+          severity: f.severity,
+          title: f.title,
+          subtitle: f.detail,
+          route: f.route || agent.route,
+        }))
+    );
 
-    return list;
-  }, [products, sales, settings.lowStockThreshold]);
+    items.sort((a, b) => (a.severity === "critical" ? 0 : 1) - (b.severity === "critical" ? 0 : 1));
+    return { alerts: items, overallScore: bundle.executive.score };
+  }, [products, sales, expenses, customers, couriers, stockTransfers, settings]);
 
   const badgeCount = alerts.length;
 
@@ -75,7 +53,7 @@ export default function NotificationCenter() {
       <button
         type="button"
         aria-label="Bildirişlər"
-        title="Ağıllı Bildiriş Mərkəzi"
+        title="Agent Bildiriş Mərkəzi"
         onClick={() => setIsOpen((v) => !v)}
         className="relative z-40 w-10 h-10 flex items-center justify-center bg-white dark:bg-[#17191b] rounded-full text-ink dark:text-slate-100 shadow-xs active:scale-95 transition-transform"
       >
@@ -98,15 +76,13 @@ export default function NotificationCenter() {
           >
             <div className="px-4 py-3 border-b border-slate-100 dark:border-[#2a2d31] flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Bell className="w-4 h-4 text-ink dark:text-lime" />
+                <Bot className="w-4 h-4 text-ink dark:text-lime" />
                 <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                  Bildiriş Mərkəzi
+                  Agent Bildirişləri
                 </span>
-                {badgeCount > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400">
-                    {badgeCount}
-                  </span>
-                )}
+                <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 dark:bg-[#25282c] text-slate-600 dark:text-slate-300 font-mono">
+                  {overallScore}/100
+                </span>
               </div>
               <button
                 type="button"
@@ -122,14 +98,14 @@ export default function NotificationCenter() {
                 <div className="p-6 text-center flex flex-col items-center gap-2">
                   <CheckCircle2 className="w-8 h-8 text-emerald-500" />
                   <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                    Hər şey qaydasındadır
+                    Bütün agentlər sakitdir
                   </p>
                   <p className="text-[11px] text-slate-400">
-                    Aşağı stok və ya 24 saatdan çox gecikən sifariş yoxdur.
+                    Satış, xərc, müştəri, anbar və kuryer üzrə kritik xəbərdarlıq yoxdur.
                   </p>
                 </div>
               ) : (
-                alerts.map((item) => (
+                alerts.slice(0, 12).map((item) => (
                   <button
                     key={item.id}
                     type="button"
@@ -141,19 +117,24 @@ export default function NotificationCenter() {
                   >
                     <div
                       className={`p-2 rounded-xl shrink-0 ${
-                        item.severity === "danger"
+                        item.severity === "critical"
                           ? "bg-rose-100 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400"
                           : "bg-amber-100 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400"
                       }`}
                     >
-                      {item.kind === "stock" ? (
-                        <Package className="w-4 h-4" />
+                      {item.severity === "critical" ? (
+                        <AlertOctagon className="w-4 h-4" />
                       ) : (
-                        <Clock className="w-4 h-4" />
+                        <AlertTriangle className="w-4 h-4" />
                       )}
                     </div>
                     <div className="flex-1 min-w-0">
-                      <p className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[9px] uppercase font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-[#25282c] text-slate-500 dark:text-slate-400">
+                          {item.agentName}
+                        </span>
+                      </div>
+                      <p className="text-xs font-bold text-slate-800 dark:text-slate-100 mt-0.5 line-clamp-2">
                         {item.title}
                       </p>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">
@@ -164,6 +145,21 @@ export default function NotificationCenter() {
                   </button>
                 ))
               )}
+            </div>
+
+            <div className="p-2.5 border-t border-slate-100 dark:border-[#2a2d31] bg-slate-50/70 dark:bg-[#1f2225]">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsOpen(false);
+                  navigate("/agents");
+                }}
+                className="w-full py-2 px-3 rounded-xl bg-ink dark:bg-lime text-white dark:text-ink font-bold text-xs flex items-center justify-center gap-1.5"
+              >
+                <Bot className="w-3.5 h-3.5" />
+                <span>Bütün Agent Hesabatlarına Bax</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
             </div>
           </motion.div>
         )}

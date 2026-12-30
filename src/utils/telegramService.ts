@@ -767,6 +767,45 @@ ${formatOrderLines(pendingOrders)}
 }
 
 /**
+ * Sends a formatted HTML report (e.g., from Monitoring Agents) to Telegram
+ * using safe chunking and direct Bot API support on Android/Web.
+ */
+export async function sendTelegramFormattedHtml(
+  htmlText: string,
+  actionLabel = "Agent Hesabatı"
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    await resolveTelegramCredentials(true);
+    const chunks = chunkTelegramHTML(htmlText);
+    for (const chunk of chunks) {
+      const res = await sendMessageWithFallback(chunk, { parseMode: "HTML" });
+      if (!res.success) {
+        throw new Error(res.error || "Telegram mesajı göndərilə bilmədi.");
+      }
+    }
+    await logTelegramAction(
+      actionLabel,
+      "success",
+      "AGENT",
+      `${actionLabel} uğurla Telegram qrupuna göndərildi (${chunks.length} hissə).`,
+      { length: htmlText.length }
+    );
+    return { success: true };
+  } catch (err: any) {
+    const friendly = formatTelegramError(err?.message || String(err));
+    await logTelegramAction(
+      actionLabel,
+      "error",
+      "AGENT",
+      `${actionLabel} göndərmə xətası: ${friendly}`,
+      {},
+      friendly
+    );
+    return { success: false, error: friendly };
+  }
+}
+
+/**
  * Sends a real-time test of the full daily report and logs the result.
  * Works via Express backend when connected, or generates & sends directly from Firestore on mobile/standalone.
  */
