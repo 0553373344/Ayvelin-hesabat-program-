@@ -96,7 +96,7 @@ export default function AllSectionsPopover() {
         type="button"
         aria-label="Bütün Bölmələr"
         onClick={() => setIsOpen(!isOpen)}
-        className="relative z-40 flex items-center justify-center w-10 h-10 bg-white rounded-full text-ink shadow-xs cursor-pointer transition-transform active:scale-90 select-none"
+        className="relative z-40 flex items-center justify-center w-10 h-10 bg-white dark:bg-[#17191b] rounded-full text-ink dark:text-slate-100 shadow-xs cursor-pointer transition-transform active:scale-90 select-none shrink-0"
         title="Bütün Bölmələr"
       >
         <LayoutGrid className="w-[18px] h-[18px]" />

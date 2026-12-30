@@ -5,6 +5,11 @@ import ProfileMenu from "./components/ProfileMenu";
 import BottomNavBar from "./components/BottomNavBar";
 import GlobalSearchBar from "./components/GlobalSearchBar";
 import AllSectionsPopover from "./components/AllSectionsPopover";
+import NotificationCenter from "./components/NotificationCenter";
+import AppLockOverlay from "./components/AppLockOverlay";
+import { isAppPinEnabled } from "./utils/appLock";
+import { Capacitor } from "@capacitor/core";
+import { App as CapApp } from "@capacitor/app";
 import { discoverBackendUrlFromFirestore } from "./utils/apiConfig";
 import { hideSplashScreen, registerAndroidBackHandler } from "./utils/androidBridge";
 
@@ -79,7 +84,7 @@ const NetworkStatusBadge = React.memo(function NetworkStatusBadge() {
 
   return (
     <div 
-      className={`h-10 px-3 rounded-full flex items-center gap-1.5 text-[11px] font-semibold select-none bg-white ${isOnline ? "text-emerald-700" : "text-amber-700"}`}
+      className={`h-10 px-2.5 lg:px-3 rounded-full flex items-center gap-1.5 text-[11px] font-semibold select-none bg-white dark:bg-[#17191b] shrink-0 ${isOnline ? "text-emerald-700 dark:text-emerald-400" : "text-amber-700 dark:text-amber-400"}`}
       title={
         isOnline
           ? "🟢 Online Baza: Firebase Firestore bulud serveri ilə birbaşa əlaqədədir. Daxil edilən bütün sifariş, müştəri və məhsul qeydləri dərhal online buluda yazılır və digər cihazlarla sinxronlaşdırılır."
@@ -88,11 +93,11 @@ const NetworkStatusBadge = React.memo(function NetworkStatusBadge() {
     >
       <span className="relative flex h-2 w-2">
         {isOnline && (
-          <span className=" absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+          <span className="absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
         )}
         <span className={`relative inline-flex rounded-full h-2 w-2 ${isOnline ? "bg-emerald-500" : "bg-amber-500"}`}></span>
       </span>
-      <span className="hidden sm:inline font-mono tracking-tight">{isOnline ? "Online Baza" : "Oflayn"}</span>
+      <span className="hidden lg:inline font-mono tracking-tight">{isOnline ? "Online Baza" : "Oflayn"}</span>
     </div>
   );
 });
@@ -107,9 +112,9 @@ const HeaderClock = React.memo(function HeaderClock() {
   }, []);
 
   return (
-    <div className="bg-white h-10 px-4 rounded-full hidden md:flex items-center gap-2 text-[11px]">
-      <Clock className="w-3.5 h-3.5 text-[#1A1F2E]" />
-      <span className="text-[#1A1F2E] font-medium">
+    <div className="bg-white dark:bg-[#17191b] h-10 px-3.5 rounded-full hidden xl:flex items-center gap-2 text-[11px] shrink-0">
+      <Clock className="w-3.5 h-3.5 text-ink dark:text-slate-200" />
+      <span className="text-ink dark:text-slate-200 font-medium whitespace-nowrap">
         {currentTime.toLocaleTimeString("az-AZ", { hour12: false })}{" - "}
         {currentTime.toLocaleDateString("az-AZ", { day: "2-digit", month: "long", year: "numeric" })}
       </span>
@@ -159,6 +164,38 @@ function MainAppShell() {
   const location = useLocation();
 
   const [isMobileOrTablet, setIsMobileOrTablet] = useState(false);
+  const [isLocked, setIsLocked] = useState(() => isAppPinEnabled());
+  const backgroundedAtRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const onLockNow = () => {
+      if (isAppPinEnabled()) {
+        setIsLocked(true);
+      }
+    };
+    window.addEventListener("ayvelin-lock-now", onLockNow);
+
+    let handlePromise: Promise<{ remove: () => Promise<void> }> | null = null;
+    if (Capacitor.isNativePlatform()) {
+      handlePromise = CapApp.addListener("appStateChange", ({ isActive }) => {
+        if (!isActive) {
+          backgroundedAtRef.current = Date.now();
+        } else if (isAppPinEnabled() && backgroundedAtRef.current) {
+          if (Date.now() - backgroundedAtRef.current > 60 * 1000) {
+            setIsLocked(true);
+          }
+          backgroundedAtRef.current = null;
+        }
+      });
+    }
+
+    return () => {
+      window.removeEventListener("ayvelin-lock-now", onLockNow);
+      if (handlePromise) {
+        handlePromise.then((h) => h.remove()).catch(() => {});
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const handleResize = () => {
@@ -252,11 +289,11 @@ function MainAppShell() {
       <div className="flex-1 flex flex-col h-full overflow-hidden w-full">
 
         {/* Header */}
-        <header className="h-16 flex items-center justify-between px-3 sm:px-6 z-20 shrink-0 gap-2 sm:gap-3">
+        <header className="h-16 flex items-center justify-between px-2.5 sm:px-6 z-20 shrink-0 gap-1.5 sm:gap-3 min-w-0">
           <button
             type="button"
             onClick={() => navigate("/dashboard")}
-            className="flex items-center gap-2.5 shrink-0 text-left"
+            className="flex items-center gap-2 shrink-0 text-left"
             title="Ana səhifə"
           >
             <div className="w-10 h-10 bg-ink rounded-2xl flex items-center justify-center font-semibold text-lime overflow-hidden shrink-0 text-sm">
@@ -266,27 +303,28 @@ function MainAppShell() {
                 (settings.businessName || "Ayvel").slice(0, 2).toUpperCase()
               )}
             </div>
-            <div className="hidden sm:flex flex-col leading-tight">
+            <div className="hidden md:flex flex-col leading-tight">
               <span className="text-[11px] text-slate-500">Salam,</span>
-              <span className="text-sm font-semibold flex items-center gap-1.5">
-                {ActiveIcon && <ActiveIcon className="w-4 h-4" />}
-                {activeItem?.label || "Dashboard"}
+              <span className="text-sm font-semibold flex items-center gap-1.5 whitespace-nowrap">
+                {ActiveIcon && <ActiveIcon className="w-4 h-4 shrink-0" />}
+                <span className="max-w-[140px] truncate">{activeItem?.label || "Dashboard"}</span>
               </span>
             </div>
           </button>
 
-          <div className="flex-1 max-w-xs md:max-w-md mx-1 sm:mx-4">
+          <div className="flex-1 min-w-0 max-w-xs md:max-w-md mx-0.5 sm:mx-3">
             <GlobalSearchBar />
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             <AllSectionsPopover />
+            <NotificationCenter />
             <button
               type="button"
               aria-label="Mövzunu dəyiş"
               onClick={toggleTheme}
               title="Mövzunu dəyiş"
-              className="w-10 h-10 flex items-center justify-center bg-white rounded-full text-ink shadow-xs"
+              className="w-10 h-10 flex items-center justify-center bg-white dark:bg-[#17191b] rounded-full text-ink dark:text-slate-100 shadow-xs shrink-0"
             >
               {theme === "light" ? <Moon className="w-[18px] h-[18px]" /> : <Sun className="w-[18px] h-[18px]" />}
             </button>
@@ -315,7 +353,7 @@ function MainAppShell() {
                   className="chip whitespace-nowrap shrink-0 active:scale-95 transition-transform"
                   title={tab.label}
                 >
-                  <Icon className={`w-3.5 h-3.5 shrink-0 ${isActive ? "text-lime" : ""}`} />
+                  <Icon className={`w-3.5 h-3.5 shrink-0 ${isActive ? "text-lime dark:text-ink" : ""}`} />
                   <span>{tab.label}</span>
                 </button>
               );
@@ -331,7 +369,7 @@ function MainAppShell() {
           <Suspense
             fallback={
               <div className="flex flex-col items-center justify-center min-h-[300px] w-full text-slate-500 gap-3 py-16">
-                <div className="w-7 h-7 border-[3px] border-ink border-t-lime rounded-full animate-spin" />
+                <div className="w-7 h-7 border-[3px] border-ink dark:border-slate-600 border-t-lime rounded-full animate-spin" />
                 <span className="text-xs font-medium">Yüklənir...</span>
               </div>
             }
@@ -351,6 +389,14 @@ function MainAppShell() {
       </div>
 
       <DataProviderToastPortal />
+
+      {isLocked && (
+        <AppLockOverlay
+          businessName={settings.businessName || "Ayvelin"}
+          logoUrl={settings.logoUrl}
+          onUnlock={() => setIsLocked(false)}
+        />
+      )}
     </div>
   );
 }
@@ -361,7 +407,7 @@ function DataProviderToastPortal() {
 
   return (
     <div
-      className="fixed bottom-24 lg:bottom-4 right-4 z-50 pointer-events-none space-y-2 flex flex-col items-end"
+      className="fixed bottom-24 lg:bottom-4 right-3 left-3 sm:left-auto sm:right-4 z-50 pointer-events-none space-y-2 flex flex-col items-end"
       style={{
         marginBottom: "var(--app-safe-bottom)",
         marginRight: "var(--app-safe-right)",
@@ -375,24 +421,25 @@ function DataProviderToastPortal() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, scale: 0.9, y: -10 }}
             transition={{ type: "spring", damping: 15, stiffness: 200 }}
-            className="pointer-events-auto max-w-xs toast-item-neumorphic p-4 flex items-start gap-3"
+            className="pointer-events-auto w-full sm:w-auto max-w-[min(22rem,calc(100vw-1.5rem))] toast-item-neumorphic border border-slate-200/70 dark:border-[#2a2d31] p-3.5 sm:p-4 flex items-start gap-3 overflow-hidden"
           >
-            <div className={`p-1.5 rounded-lg text-xs ${
-              t.type === "warning" ? "bg-amber-500/10 text-amber-400 border border-amber-500/20" :
-              t.type === "success" ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20" :
-              "bg-indigo-500/10 text-indigo-400 border border-indigo-500/20"
+            <div className={`p-1.5 rounded-lg text-xs shrink-0 ${
+              t.type === "error" ? "bg-rose-500/10 text-rose-500 border border-rose-500/20" :
+              t.type === "warning" ? "bg-amber-500/10 text-amber-500 border border-amber-500/20" :
+              t.type === "success" ? "bg-emerald-500/10 text-emerald-500 border border-emerald-500/20" :
+              "bg-indigo-500/10 text-indigo-500 border border-indigo-500/20"
             }`}>
               <Bell className="w-4 h-4" />
             </div>
 
-            <div className="flex-1 space-y-1">
-              <h5 className="font-bold text-xs">{t.title}</h5>
-              <p className="text-[10px] text-slate-400 leading-normal">{t.content}</p>
+            <div className="flex-1 min-w-0 space-y-1">
+              <h5 className="font-bold text-xs break-words">{t.title}</h5>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed break-words [overflow-wrap:anywhere]">{t.content}</p>
             </div>
 
             <button 
               onClick={() => removeToast(t.id)}
-              className="p-1 hover:bg-slate-800 rounded text-slate-500 hover:text-slate-300"
+              className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800 rounded text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 shrink-0"
               aria-label="Dismiss toast"
             >
               <X className="w-3.5 h-3.5" />

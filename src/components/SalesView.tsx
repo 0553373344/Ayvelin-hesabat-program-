@@ -26,8 +26,10 @@ import {
   ShoppingBag,
   Sparkles,
   Bot,
-  Send
+  Send,
+  MessageCircle
 } from "lucide-react";
+import { Capacitor } from "@capacitor/core";
 import { Sale, Customer, Product, Courier, SaleItem } from "../types";
 import { formatCurrency, formatDateAZ } from "../utils/xlsEngine";
 import { formatPhoneNumber } from "../utils/phoneFormatter";
@@ -35,6 +37,8 @@ import { formatDisplayOrderNumber, getBakuDateRange, getBakuTodayYMD, getOrderRe
 import { db } from "../firebase";
 import { doc, getDoc, setDoc, deleteDoc, updateDoc, Timestamp } from "firebase/firestore";
 import { sendTelegramNewOrder, syncOrderStatusToTelegram } from "../utils/telegramService";
+import { printOrShareHtmlDocument } from "../utils/nativeExport";
+import { buildOrderReceiptHtml, openWhatsAppOrder } from "../utils/whatsappHelper";
 import { useDeliveryBranches, useDeliveryTariffs } from "../hooks/useDelivery";
 const SearchableSelect = ({ options, value, onChange, placeholder }: { options: {id: string, label: string}[], value: string, onChange: (val: string) => void, placeholder: string }) => {
   const [isOpen, setIsOpen] = useState(false);
@@ -978,6 +982,18 @@ export default function SalesView() {
   };
 
   const triggerPrinter = (sale: Sale) => {
+    if (Capacitor.isNativePlatform()) {
+      const html = buildOrderReceiptHtml(sale, settings.businessName || "Ayvelin");
+      printOrShareHtmlDocument(html, `Sifariş Qaiməsi #${sale.orderNumber}`, `Qaime_${sale.orderNumber || sale.id}.html`).catch((err) => {
+        console.error("Native receipt share error:", err);
+        addToast({
+          type: "error",
+          title: "Paylaşım Xətası",
+          content: "Qaimə faylı paylaşıla bilmədi."
+        });
+      });
+      return;
+    }
     setPrintTarget(sale);
     setTimeout(() => {
       window.print();
@@ -1357,6 +1373,25 @@ export default function SalesView() {
                       {/* Operations */}
                       <td className="py-3 px-5 text-right whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1.5">
+                          {sale.customerPhone && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const ok = openWhatsAppOrder(sale, settings.businessName || "Ayvelin");
+                                if (!ok) {
+                                  addToast({
+                                    type: "warning",
+                                    title: "WhatsApp",
+                                    content: "Müştərinin telefon nömrəsi düzgün formatda deyil."
+                                  });
+                                }
+                              }}
+                              title="WhatsApp ilə sifariş məlumatı göndər"
+                              className="p-2 text-emerald-600 hover:bg-emerald-50 rounded-lg transition-all"
+                            >
+                              <MessageCircle className="w-4 h-4" />
+                            </button>
+                          )}
                           <button 
                             onClick={() => openEditSalePanel(sale)}
                             title="Sifarişi Redaktə Et"
@@ -1540,7 +1575,7 @@ export default function SalesView() {
                     {/* AI Assistant Quick Filler Row */}
                     <div className="border border-indigo-100 bg-gradient-to-br from-indigo-50/20 via-white to-slate-50/40 rounded-2xl p-3.5 shadow-xs space-y-2.5">
                       <div className="flex justify-between items-center animate-fade-in">
-                        <div className="flex items-center gap-1.5 text-slate-805 font-extrabold text-xs">
+                        <div className="flex items-center gap-1.5 text-slate-800 font-extrabold text-xs">
                           <Sparkles className="w-4 h-4 text-indigo-500" />
                           <span>AI Köməkçi Operator (Sərbəst Mətn)</span>
                         </div>
@@ -1599,7 +1634,7 @@ export default function SalesView() {
                       ) : (
                         <div 
                           onClick={() => setShowAiBox(true)} 
-                          className="text-[10px] text-slate-500 hover:text-indigo-650 cursor-pointer italic flex items-center gap-1.5 py-0.5"
+                          className="text-[10px] text-slate-500 hover:text-indigo-600 cursor-pointer italic flex items-center gap-1.5 py-0.5"
                         >
                           <Bot className="w-4 h-4 text-indigo-400" />
                           <span>Mətndən bütün sifariş sahələrini AI ilə avtomatik doldurmaq üçün vurun...</span>

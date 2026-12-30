@@ -199,12 +199,28 @@ tbody tr { border-bottom: 1px solid var(--color-line); }
    Dark mode — class selectors only (cheap).
    ------------------------------------------------------------------ */
 .dark body { background-color: #0b0c0d; color: #eceff1; }
-.dark .bg-white { background-color: #17191b; }
+.dark .bg-canvas { background-color: #0b0c0d; }
+.dark .bg-surface { background-color: #17191b; }
+.dark .text-ink { color: #eceff1; }
+.dark .border-line { border-color: #2a2d31; }
+.dark .bg-white,
+.dark .bg-white\/95,
+.dark .bg-white\/90,
+.dark .bg-white\/80,
+.dark .bg-white\/70,
+.dark .bg-white\/50 { background-color: #17191b; }
 .dark .bg-slate-50,
+.dark .bg-slate-50\/90,
+.dark .bg-slate-50\/50,
 .dark .bg-gray-50,
 .dark .bg-indigo-50 { background-color: #1f2225; }
 .dark .bg-slate-100,
+.dark .bg-slate-100\/80,
 .dark .bg-gray-100 { background-color: #25282c; }
+.dark .hover\:bg-slate-50:hover,
+.dark .hover\:bg-slate-100:hover,
+.dark .hover\:bg-white:hover,
+.dark .hover\:bg-white\/70:hover { background-color: #25282c; }
 .dark .text-slate-900,
 .dark .text-slate-800,
 .dark .text-slate-700,
@@ -215,7 +231,10 @@ tbody tr { border-bottom: 1px solid var(--color-line); }
 .dark .text-slate-400 { color: #9aa4ab; }
 .dark .border-slate-200,
 .dark .border-slate-100,
+.dark .border-slate-100\/80,
+.dark .border-white\/30,
 .dark .border-gray-200 { border-color: #2a2d31; }
+.dark .divide-slate-100 > :not(:last-child) { border-color: #2a2d31; }
 .dark input[type="text"],
 .dark input[type="number"],
 .dark input[type="date"],
@@ -230,9 +249,11 @@ tbody tr { border-bottom: 1px solid var(--color-line); }
 .dark select:focus { background-color: #17191b; border-color: var(--color-lime); box-shadow: 0 0 0 3px rgb(212 247 44 / 0.25); }
 .dark thead { background: #1f2225; }
 .dark tbody tr { border-bottom-color: #2a2d31; }
-.dark .card, .dark .neumorphic-card, .dark .toast-item-neumorphic { background: #17191b; color: #eceff1; }
+.dark .card, .dark .neumorphic-card, .dark .toast-item-neumorphic { background: #17191b; color: #eceff1; border-color: #2a2d31; }
 .dark .chip { background: #1f2225; color: #9aa4ab; }
 .dark .chip[data-active="true"] { background: var(--color-lime); color: var(--color-ink); }
 .dark .recharts-cartesian-grid line { stroke: #2a2d31; }
 .dark .recharts-text { fill: #9aa4ab; }
 .dark .bottom-nav-fab { --tw-ring-color: #17191b; }
+.dark .bg-lime .text-ink,
+.dark .bg-lime { color: #0e0e0e; }

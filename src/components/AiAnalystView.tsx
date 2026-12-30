@@ -322,7 +322,7 @@ export default function AiAnalystView() {
                         setAnswer(null);
                         setPrompt("");
                       }}
-                      className="px-2.5 py-1.5 text-[10px] font-bold text-slate-500 hover:text-slate-800 bg-white border border-slate-150 rounded-lg hover:bg-slate-50 flex items-center gap-1 cursor-pointer"
+                      className="px-2.5 py-1.5 text-[10px] font-bold text-slate-500 hover:text-slate-800 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 flex items-center gap-1 cursor-pointer"
                     >
                       <RotateCcw className="w-3 h-3" />
                       Yenilə

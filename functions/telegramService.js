@@ -1,5 +1,27 @@
-const TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "8774875697:AAEfnXAQqUWgY1fGqV12H0DFkGycoM5jEBU";
-const TELEGRAM_GROUP_CHAT_ID = process.env.TELEGRAM_GROUP_CHAT_ID || "-1003879283343";
+const admin = require("firebase-admin");
+const DEFAULT_TELEGRAM_BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN || "8774875697:AAEfnXAQqUWgY1fGqV12H0DFkGycoM5jEBU";
+const DEFAULT_TELEGRAM_GROUP_CHAT_ID = process.env.TELEGRAM_GROUP_CHAT_ID || "-1003879283343";
+
+async function resolveTelegramConfig() {
+  let botToken = DEFAULT_TELEGRAM_BOT_TOKEN;
+  let chatId = DEFAULT_TELEGRAM_GROUP_CHAT_ID;
+  try {
+    const db = admin.firestore();
+    const snap = await db.collection("settings").doc("general").get();
+    if (snap.exists) {
+      const data = snap.data() || {};
+      if (typeof data.telegramBotToken === "string" && data.telegramBotToken.trim()) {
+        botToken = data.telegramBotToken.trim();
+      }
+      if (typeof data.telegramChatId === "string" && data.telegramChatId.trim()) {
+        chatId = data.telegramChatId.trim();
+      }
+    }
+  } catch (err) {
+    console.warn("[functions/telegramService] Failed reading settings/general, using fallback config:", err.message || err);
+  }
+  return { botToken, chatId };
+}
 
 /**
  * Send a new order notification to the Telegram group.
@@ -8,9 +30,10 @@ const TELEGRAM_GROUP_CHAT_ID = process.env.TELEGRAM_GROUP_CHAT_ID || "-100387928
  */
 async function sendNewOrderToTelegram(order) {
   try {
+    const { botToken, chatId } = await resolveTelegramConfig();
     const rawOrderNumber = order.orderNumber || "Məlum deyil";
     const orderNumber = rawOrderNumber.startsWith("#") ? rawOrderNumber : `#${rawOrderNumber}`;
-    const customerName = order.customerName || "Simsiz Müştəri";
+    const customerName = order.customerName || "Adsız Müştəri";
     const phone = order.phone || order.customerPhone || "Məlumat yoxdur";
     const address = order.address || "Məlumat yoxdur";
     const totalAmount = order.totalAmount !== undefined ? order.totalAmount : 40;
@@ -30,11 +53,11 @@ ${itemsText}
 🚚 Kuryer: ${courierName}
 ⏳ Status: Gözləyir`;
 
-    const response = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`, {
+    const response = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        chat_id: TELEGRAM_GROUP_CHAT_ID,
+        chat_id: chatId,
         text: text
       })
     });
@@ -67,9 +90,10 @@ async function markOrderDelivered(telegramMessageId, orderData) {
   }
 
   try {
+    const { botToken, chatId } = await resolveTelegramConfig();
     const rawOrderNumber = orderData.orderNumber || "Məlum deyil";
     const orderNumber = rawOrderNumber.startsWith("#") ? rawOrderNumber : `#${rawOrderNumber}`;
-    const customerName = orderData.customerName || "Simsiz Müştəri";
+    const customerName = orderData.customerName || "Adsız Müştəri";
     const phone = orderData.phone || orderData.customerPhone || "Məlumat yoxdur";
     const address = orderData.address || "Məlumat yoxdur";
     const totalAmount = orderData.totalAmount !== undefined ? orderData.totalAmount : 40;
@@ -78,22 +102,6 @@ async function markOrderDelivered(telegramMessageId, orderData) {
       : (orderData.cargoCompany || orderData.deliveryType || "Təyin edilməyib");
     const items = orderData.items || [];
     const itemsText = items.map(it => `📦 Məhsul: ${it.productName}\n🔢 Sayı: ${it.qty} dənə (${it.unitPrice} AZN-dən)`).join("\n");
-
-    // Format current Baku date & time
-    let formattedDate = "";
-    try {
-      formattedDate = new Date().toLocaleString("az-AZ", {
-        timeZone: "Asia/Baku",
-        day: "2-digit",
-        month: "2-digit",
-        year: "numeric",
-        hour: "2-digit",
-        minute: "2-digit"
-      });
-    } catch (_) {
-      const now = new Date();
-      formattedDate = `${String(now.getDate()).padStart(2, "0")}.${String(now.getMonth() + 1).padStart(2, "0")}.${now.getFullYear()} ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
-    }
 
     let statusText = "Gözləyir ⏳";
     if (orderData.status === "çatdırılıb") {
@@ -112,11 +120,11 @@ ${itemsText}
 🚚 Kuryer: ${courierName}
 ⏳ Status: ${statusText}`;
 
-    const response = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/editMessageText`, {
+    const response = await fetch(`https://api.telegram.org/bot${botToken}/editMessageText`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        chat_id: TELEGRAM_GROUP_CHAT_ID,
+        chat_id: chatId,
         message_id: Number(telegramMessageId),
         text: updatedText
       })

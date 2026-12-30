@@ -141,13 +141,13 @@ export default function BiReportGenerator({ sales, expenses, products, customers
 
       {/* Compile button or presentation */}
       {!generatedReport ? (
-        <div className="py-12 border-2 border-dashed border-slate-150 rounded-2xl flex flex-col items-center justify-center space-y-3.5 bg-slate-50/20">
+        <div className="py-12 border-2 border-dashed border-slate-200 rounded-2xl flex flex-col items-center justify-center space-y-3.5 bg-slate-50/20">
           <div className="bg-indigo-600 rounded-full p-3 text-white shadow-xl shadow-indigo-600/10">
             <Sparkles className="w-5 h-5" />
           </div>
           <div className="text-center space-y-1 max-w-sm">
             <h4 className="text-xs font-bold text-slate-800">Dərin Maliyyə Hesabatını Tərtib Et!</h4>
-            <p className="text-[11px] text-slate-450 leading-relaxed font-sans">Sistem bütün anbar və CRM məlumatlarını süzgəcdən keçirib rəsmi rəhbərlik hesabatını hazırlayacaqdır.</p>
+            <p className="text-[11px] text-slate-400 leading-relaxed font-sans">Sistem bütün anbar və CRM məlumatlarını süzgəcdən keçirib rəsmi rəhbərlik hesabatını hazırlayacaqdır.</p>
           </div>
           <button
             onClick={calculateReportData}
@@ -165,7 +165,7 @@ export default function BiReportGenerator({ sales, expenses, products, customers
               <div>
                 <span className="text-[9px] font-black uppercase text-indigo-700 font-mono tracking-widest bg-indigo-50 px-2 py-0.5 rounded-lg">BI AVTOMATİK ŞİRKƏT HESABATI</span>
                 <h4 className="text-sm font-black text-slate-900 mt-1">{generatedReport.label} Fəaliyyət Sinopsisi</h4>
-                <p className="text-[9px] text-slate-450 mt-0.5">Tərtib tarixi: {generatedReport.date} | Sistem Versiyası: Enterprise v3.8</p>
+                <p className="text-[9px] text-slate-400 mt-0.5">Tərtib tarixi: {generatedReport.date} | Sistem Versiyası: Enterprise v3.8</p>
               </div>
               <span className="text-[10px] text-emerald-600 font-bold bg-emerald-50 border border-emerald-100 rounded-lg px-2.5 py-1">REAL-VAXT VERISİ</span>
             </div>

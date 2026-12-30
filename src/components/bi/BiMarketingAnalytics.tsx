@@ -268,7 +268,7 @@ export default function BiMarketingAnalytics({ sales, expenses, products }: BiMa
               <p className="text-[9px] text-slate-400">Ölçüləri redaktə edərək test edin:</p>
 
               <div className="space-y-1">
-                <label className="text-[10px] text-slate-450 font-bold block flex justify-between">
+                <label className="text-[10px] text-slate-400 font-bold block flex justify-between">
                   <span>Reklam Xərci</span>
                   <span className="font-mono text-slate-700">{formatCurrency(activeChannel.spend)}</span>
                 </label>
@@ -284,7 +284,7 @@ export default function BiMarketingAnalytics({ sales, expenses, products }: BiMa
               </div>
 
               <div className="space-y-1">
-                <label className="text-[10px] text-slate-450 font-bold block flex justify-between">
+                <label className="text-[10px] text-slate-400 font-bold block flex justify-between">
                   <span>Gözlənilən Gəlir</span>
                   <span className="font-mono text-slate-705">{formatCurrency(activeChannel.revenue)}</span>
                 </label>
@@ -300,7 +300,7 @@ export default function BiMarketingAnalytics({ sales, expenses, products }: BiMa
               </div>
 
               <div className="space-y-1">
-                <label className="text-[10px] text-slate-450 font-bold block flex justify-between">
+                <label className="text-[10px] text-slate-400 font-bold block flex justify-between">
                   <span>Məhsul maya dəyəri (COGS)</span>
                   <span className="font-mono text-slate-705">{formatCurrency(activeChannel.cogs)}</span>
                 </label>
@@ -331,11 +331,11 @@ export default function BiMarketingAnalytics({ sales, expenses, products }: BiMa
               <p className="text-xs font-black text-slate-800 font-mono mt-0.5">{formatCurrency(totals.revenue)}</p>
             </div>
             <div>
-              <span className="text-[9px] font-bold uppercase tracking-wider text-slate-450 block">Ümumi ROI %</span>
+              <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400 block">Ümumi ROI %</span>
               <p className="text-xs font-black text-indigo-600 font-mono mt-0.5">{totals.roi.toFixed(0)}%</p>
             </div>
             <div>
-              <span className="text-[9px] font-bold uppercase tracking-wider text-slate-450 block">Ümumi ROAS</span>
+              <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400 block">Ümumi ROAS</span>
               <p className="text-xs font-black text-emerald-600 font-mono mt-0.5">{totals.roas.toFixed(1)}x</p>
             </div>
           </div>
@@ -348,17 +348,17 @@ export default function BiMarketingAnalytics({ sales, expenses, products }: BiMa
 
             <div className="grid grid-cols-3 gap-3">
               <div className="p-3 bg-slate-50/50 border border-slate-100 rounded-xl space-y-1">
-                <span className="text-[9px] text-slate-450 font-bold block bg-indigo-50 text-indigo-700 px-1.5 py-0.5 rounded-md w-max">ROAS ÇARPANI</span>
+                <span className="text-[9px] text-slate-400 font-bold block bg-indigo-50 text-indigo-700 px-1.5 py-0.5 rounded-md w-max">ROAS ÇARPANI</span>
                 <span className="text-base font-black font-mono text-slate-800 block">{activeChannel.roas.toFixed(2)}x</span>
                 <p className="text-[8px] text-slate-400">Hər reklam 1 AZN üçün mağazaya gələn ticarət gəliri.</p>
               </div>
               <div className="p-3 bg-slate-50/50 border border-slate-100 rounded-xl space-y-1">
-                <span className="text-[9px] text-slate-450 font-bold block bg-emerald-50 text-emerald-700 px-1.5 py-0.5 rounded-md w-max">ROI GƏLİRLİLİK</span>
+                <span className="text-[9px] text-slate-400 font-bold block bg-emerald-50 text-emerald-700 px-1.5 py-0.5 rounded-md w-max">ROI GƏLİRLİLİK</span>
                 <span className="text-base font-black font-mono text-slate-800 block">{activeChannel.roi.toFixed(0)}%</span>
                 <p className="text-[8px] text-slate-400">Yatırılmış reklamın təmiz xalis gəlirliliyi.</p>
               </div>
               <div className="p-3 bg-slate-50/50 border border-slate-100 rounded-xl space-y-1">
-                <span className="text-[9px] text-slate-450 font-bold block bg-amber-50 text-amber-700 px-1.5 py-0.5 rounded-md w-max">MƏNFƏƏT</span>
+                <span className="text-[9px] text-slate-400 font-bold block bg-amber-50 text-amber-700 px-1.5 py-0.5 rounded-md w-max">MƏNFƏƏT</span>
                 <span className="text-base font-black font-mono text-slate-800 block">{formatCurrency(activeChannel.profit)}</span>
                 <p className="text-[8px] text-slate-400">Gəlir və Maya / Reklam xərcləri çıxıldıqdan sonra qalan xalis.</p>
               </div>
@@ -372,7 +372,7 @@ export default function BiMarketingAnalytics({ sales, expenses, products }: BiMa
               </div>
             ) : (
               <div className="bg-slate-50 p-4 rounded-xl text-[11px] leading-relaxed text-slate-500 italic flex items-center gap-2">
-                <Info className="w-4 h-4 text-slate-450 shrink-0" />
+                <Info className="w-4 h-4 text-slate-400 shrink-0" />
                 Dəyərləndirmə aparmaq üçün aktiv kanal seçin və yaxud xərc qeydə alın.
               </div>
             )}

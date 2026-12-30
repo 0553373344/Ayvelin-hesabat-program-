@@ -197,13 +197,15 @@ export interface Settings {
   logoUrl?: string;
   telegramBotToken?: string;
   telegramChatId?: string;
+  autoSendTelegramOnNewOrder?: boolean;
+  dailySalesGoal?: number;
   loyaltyRatio?: number; // AZN spent for 1 Point
   loyaltyRewards?: LoyaltyReward[];
 }
 
 export interface Toast {
   id: string;
-  type: "success" | "warning" | "info";
+  type: "success" | "warning" | "info" | "error";
   title: string;
   content: string;
 }

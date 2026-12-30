@@ -1343,7 +1343,7 @@ export default function CouriersView() {
               
               {/* Card 1 */}
               <div className="bg-white p-6 border border-slate-100 rounded-3xl shadow-xs flex items-center gap-4.5">
-                <div className="p-3.5 bg-indigo-50 text-indigo-650 rounded-2xl">
+                <div className="p-3.5 bg-indigo-50 text-indigo-600 rounded-2xl">
                   <Activity className="w-6 h-6" />
                 </div>
                 <div>
@@ -1481,7 +1481,7 @@ export default function CouriersView() {
                           </div>
                           
                           <div className="text-right flex items-center gap-5">
-                            <div className="text-[10px] text-slate-450 font-semibold font-mono">
+                            <div className="text-[10px] text-slate-400 font-semibold font-mono">
                               {value.count} sifariş
                             </div>
                             <div className="text-xs font-black text-slate-800 font-mono">

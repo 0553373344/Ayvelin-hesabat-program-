@@ -116,7 +116,7 @@ export default function BiProductCostAnalytics({ sales, products, expenses }: Bi
 
           <div className="flex items-center gap-2 text-xs font-semibold">
             {/* Filter class */}
-            <div className="flex bg-slate-150 rounded-xl p-0.5">
+            <div className="flex bg-slate-100 rounded-xl p-0.5">
               {(["ALL", "A", "B", "C"] as const).map((cls) => (
                 <button
                   key={cls}

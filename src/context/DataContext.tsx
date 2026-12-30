@@ -880,6 +880,22 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         syncSingleSaleToCalendar(sale, googleAccessToken);
       }
 
+      // Optional automatic Telegram dispatch for new orders created in the app
+      if (settings.autoSendTelegramOnNewOrder && sale.status !== "ləğv edilib" && !sale.telegramMessageId) {
+        sendTelegramNewOrder(sale)
+          .then(async (msgId) => {
+            if (msgId) {
+              await updateDoc(doc(db, "sales", finalId), {
+                telegramMessageId: msgId,
+                telegram_message_id: msgId,
+              });
+            }
+          })
+          .catch((tgErr) => {
+            console.error("Error auto-sending new sale to Telegram:", tgErr);
+          });
+      }
+
       return finalId;
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `sales/${finalId}`);
@@ -989,8 +1005,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     }
 
-    // Recalculate customer and courier metrics
-    const updatedSalesList = sales.map(s => s.id === sale.id ? { ...s, status: "ləğv edilib" as const, isRevenueCalculated: false } : s);
+    // Recalculate customer and courier metrics using the sale's actual target status
+    const targetStatus = sale.status === "gözləyir" ? "gözləyir" : "ləğv edilib";
+    const updatedSalesList = sales.map(s => s.id === sale.id ? { ...s, status: targetStatus as Sale["status"], isRevenueCalculated: false } : s);
     
     if (sale.customerId) {
       await syncCustomerStats(sale.customerId, updatedSalesList, settings.vipThreshold);
@@ -1024,6 +1041,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         updatePayload.deliveredAt = new Date().toISOString();
       } else {
         updatePayload.delivery_date = null;
+        updatePayload.deliveredAt = null;
         updatePayload.isRevenueCalculated = false;
       }
       await updateDoc(doc(db, "sales", saleId), updatePayload);
@@ -1213,7 +1231,22 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const copySaleAsNew = async (sale: Sale) => {
-    const { id, orderNumber, isRevenueCalculated, statusHistory, createdAt, ...copiedDetails } = sale;
+    const {
+      id,
+      orderNumber,
+      isRevenueCalculated,
+      statusHistory,
+      createdAt,
+      deliveredAt,
+      delivery_date,
+      order_date,
+      order_created_at,
+      telegramMessageId,
+      telegram_message_id,
+      incomingTelegramMessageId,
+      ...copiedDetails
+    } = sale as Sale & { googleCalendarEventId?: string };
+    delete (copiedDetails as any).googleCalendarEventId;
     return await createSale({
       ...copiedDetails,
       createdAt: new Date().toISOString(),
