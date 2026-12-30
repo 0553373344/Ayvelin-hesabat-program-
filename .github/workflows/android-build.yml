@@ -65,13 +65,13 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk ../Ayvelin-Hesabat-v1.0.3-debug.apk
+          cp app/build/outputs/apk/debug/app-debug.apk ../Ayvelin-Hesabat-v1.0.4-debug.apk
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: Ayvelin-Android-Debug-APK
-          path: Ayvelin-Hesabat-v1.0.3-debug.apk
+          path: Ayvelin-Hesabat-v1.0.4-debug.apk
           retention-days: 90
 
       - name: Check release signing secrets
@@ -98,8 +98,8 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           ./gradlew assembleRelease bundleRelease --no-daemon
-          cp app/build/outputs/apk/release/app-release.apk ../Ayvelin-Hesabat-v1.0.3-release.apk
-          cp app/build/outputs/bundle/release/app-release.aab ../Ayvelin-Hesabat-v1.0.3-release.aab
+          cp app/build/outputs/apk/release/app-release.apk ../Ayvelin-Hesabat-v1.0.4-release.apk
+          cp app/build/outputs/bundle/release/app-release.aab ../Ayvelin-Hesabat-v1.0.4-release.aab
 
       - name: Upload Release APK & AAB artifacts
         if: steps.signing.outputs.enabled == 'true'
@@ -107,8 +107,8 @@ jobs:
         with:
           name: Ayvelin-Android-Release
           path: |
-            Ayvelin-Hesabat-v1.0.3-release.apk
-            Ayvelin-Hesabat-v1.0.3-release.aab
+            Ayvelin-Hesabat-v1.0.4-release.apk
+            Ayvelin-Hesabat-v1.0.4-release.aab
           retention-days: 90
 
       - name: Publish GitHub Release on tag

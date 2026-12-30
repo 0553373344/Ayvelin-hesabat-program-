@@ -1276,6 +1276,57 @@ MÜHÜM QAYDALAR VƏ CAVAB STRATEGİYASI:
 });
 
 /**
+ * Structured AI Agent Endpoint for Autonomous Monitoring & Problem-Solving Agents
+ */
+app.post("/api/gemini/ai-agent", async (req, res) => {
+  const { systemInstruction, userPrompt } = req.body || {};
+  if (!userPrompt || typeof userPrompt !== "string") {
+    return res.status(400).json({ success: false, error: "Sorğu mətni boş olmamalıdır." });
+  }
+
+  let runtimeKey = process.env.GEMINI_API_KEY || "";
+  try {
+    const sSnap = await getDoc(doc(db, "settings", "general"));
+    if (sSnap && typeof sSnap.exists === "function" && sSnap.exists()) {
+      const k = sSnap.data()?.geminiApiKey;
+      if (typeof k === "string" && k.trim()) {
+        runtimeKey = k.trim();
+      }
+    }
+  } catch {
+    // fallback to env key
+  }
+
+  if (!runtimeKey) {
+    return res.status(503).json({ success: false, error: "GEMINI_API_KEY konfiqurasiya edilməyib." });
+  }
+
+  const agentClient = new GoogleGenAI({ apiKey: runtimeKey });
+  const models = ["gemini-helium", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"];
+
+  for (const model of models) {
+    try {
+      const response = await agentClient.models.generateContent({
+        model,
+        contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+        config: {
+          systemInstruction: typeof systemInstruction === "string" ? systemInstruction : undefined,
+          temperature: 0.35,
+          responseMimeType: "application/json",
+        },
+      });
+      if (response.text) {
+        return res.json({ success: true, model, result: response.text });
+      }
+    } catch (err: any) {
+      console.warn(`[AI Agent] Model ${model} failed:`, err?.message || String(err));
+    }
+  }
+
+  return res.status(502).json({ success: false, error: "AI model cavab verə bilmədi." });
+});
+
+/**
  * Setup WebSocket handling for Live Voice Conversation using gemini-3.1-flash-live-preview
  */
 wss.on("connection", async (clientWs) => {

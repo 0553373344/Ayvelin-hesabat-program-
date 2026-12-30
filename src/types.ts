@@ -199,6 +199,7 @@ export interface Settings {
   telegramChatId?: string;
   autoSendTelegramOnNewOrder?: boolean;
   dailySalesGoal?: number;
+  geminiApiKey?: string;
   loyaltyRatio?: number; // AZN spent for 1 Point
   loyaltyRewards?: LoyaltyReward[];
 }
