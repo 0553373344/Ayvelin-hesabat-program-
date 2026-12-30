@@ -26,6 +26,10 @@ const config: CapacitorConfig = {
     Keyboard: {
       resize: KeyboardResize.Body,
     },
+    FirebaseAuthentication: {
+      skipNativeAuth: true,
+      providers: ['google.com'],
+    },
   },
 };
 

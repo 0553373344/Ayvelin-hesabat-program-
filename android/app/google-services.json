@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "850615649128",
+    "project_id": "inspiring-display-m5xj8",
+    "storage_bucket": "inspiring-display-m5xj8.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:850615649128:android:d454f9dfcb763ba45cccdd",
+        "android_client_info": {
+          "package_name": "com.ayvelin.hesabat"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "850615649128-ocv8bqo33e0rv7qe90stm8g30jn0o1t3.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD0_TAggwd9SXGQ64Na2YrbOskZZQ0Iu24"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "850615649128-ocv8bqo33e0rv7qe90stm8g30jn0o1t3.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -13,8 +13,7 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { useData } from "../context/DataContext";
-import { Capacitor } from "@capacitor/core";
-import { auth, googleProvider, signInWithPopup, signOut } from "../firebase";
+import { signInWithGoogleAccount, signOutAccount } from "../firebase";
 
 interface ProfileMenuProps {
   onNavigate?: (tabId: string) => void;
@@ -35,10 +34,10 @@ export default function ProfileMenu({ onNavigate }: ProfileMenuProps) {
     return currentUser.email ? currentUser.email[0].toUpperCase() : "U";
   };
 
-  // Google Login popup
+  // Google Login (native on Android, popup on web)
   const handleSignIn = async () => {
     try {
-      const result = await signInWithPopup(auth, googleProvider);
+      const result = await signInWithGoogleAccount();
       if (result.user) {
         addToast({
           type: "success",
@@ -48,17 +47,10 @@ export default function ProfileMenu({ onNavigate }: ProfileMenuProps) {
       }
     } catch (error: any) {
       if (error?.code !== "auth/popup-closed-by-user" && !error?.message?.includes("popup-closed-by-user")) {
-        const isNativeOAuthError =
-          Capacitor.isNativePlatform() &&
-          (error?.code === "auth/popup-blocked" ||
-            error?.code === "auth/operation-not-supported-in-this-environment" ||
-            String(error?.message || "").includes("disallowed_useragent"));
         addToast({
           type: "warning",
-          title: isNativeOAuthError ? "Android OAuth Məhdudiyyəti" : "Giriş Xətası",
-          content: isNativeOAuthError
-            ? "Firestore bazası avtomatik aktivdir. Google hesabı ilə giriş üçün veb brauzerdən və ya Firebase Console-da native Android OAuth ayarından istifadə edin."
-            : "Sistemə daxil olmaq mümkün olmadı. Yenidən cəhd edin."
+          title: "Giriş Xətası",
+          content: error?.message || "Sistemə daxil olmaq mümkün olmadı. Yenidən cəhd edin."
         });
       }
     }
@@ -68,7 +60,7 @@ export default function ProfileMenu({ onNavigate }: ProfileMenuProps) {
   const handleSignOut = async () => {
     try {
       const email = currentUser?.email || "İstifadəçi";
-      await signOut(auth);
+      await signOutAccount();
       setIsOpen(false);
       addToast({
         type: "info",
