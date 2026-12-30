@@ -166,7 +166,17 @@ const viewImports: Record<string, () => Promise<any>> = {
 };
 
 function MainAppShell() {
-  const { settings, isNewOrderOpen, setIsNewOrderOpen, addToast } = useData();
+  const {
+    settings,
+    sales,
+    products,
+    customers,
+    couriers,
+    updateSaleStatus,
+    isNewOrderOpen,
+    setIsNewOrderOpen,
+    addToast,
+  } = useData();
   const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
   const location = useLocation();
@@ -174,6 +184,62 @@ function MainAppShell() {
   const [isMobileOrTablet, setIsMobileOrTablet] = useState(false);
   const [isLocked, setIsLocked] = useState(() => isAppPinEnabled());
   const backgroundedAtRef = useRef<number | null>(null);
+
+  // Keep latest snapshots in refs for Columba background auto-sync
+  const columbaCtxRef = useRef({ sales, products, customers, couriers, settings, updateSaleStatus });
+  columbaCtxRef.current = { sales, products, customers, couriers, settings, updateSaleStatus };
+
+  useEffect(() => {
+    if (!settings.columbaAutoSync || !settings.columbaEmail || !settings.columbaPassword) {
+      return;
+    }
+    let cancelled = false;
+    let running = false;
+
+    const triggerSilentSync = async () => {
+      if (cancelled || running) return;
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
+      running = true;
+      try {
+        const { syncColumbaToFirestore } = await import("./utils/columbaService");
+        const snap = columbaCtxRef.current;
+        const res = await syncColumbaToFirestore({
+          email: snap.settings.columbaEmail || "",
+          password: snap.settings.columbaPassword || "",
+          dateFilter: snap.settings.columbaDateFilter || "today_all",
+          syncOrders: true,
+          syncStock: true,
+          syncStockToProducts: Boolean(snap.settings.columbaSyncStockToProducts),
+          sales: snap.sales,
+          products: snap.products,
+          customers: snap.customers,
+          couriers: snap.couriers,
+          settings: snap.settings,
+          updateSaleStatus: snap.updateSaleStatus,
+        });
+        if (!cancelled && res.ok && (res.ordersAdded > 0 || res.ordersUpdated > 0)) {
+          addToast({
+            type: "info",
+            title: "Columba.az Avto-Sinxronizasiya",
+            content: `${res.ordersAdded} yeni sifariş əlavə edildi, ${res.ordersUpdated} yeniləndi. Anbar: ${res.totalWarehouseStock} ədəd.`,
+          });
+        }
+      } catch (err) {
+        console.debug("[Columba AutoSync] Background sync skipped:", err);
+      } finally {
+        running = false;
+      }
+    };
+
+    const initialTimer = setTimeout(triggerSilentSync, 8000);
+    const interval = setInterval(triggerSilentSync, 5 * 60 * 1000);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(initialTimer);
+      clearInterval(interval);
+    };
+  }, [settings.columbaAutoSync, settings.columbaEmail, settings.columbaPassword]);
 
   useEffect(() => {
     const onLockNow = () => {

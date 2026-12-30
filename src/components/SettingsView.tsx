@@ -51,6 +51,7 @@ import {
   triggerTelegramManualSync,
   refreshTelegramCredentialsCache
 } from "../utils/telegramService";
+import ColumbaSyncPanel from "./ColumbaSyncPanel";
 
 const formatFirebaseErrorForUser = (err: any): { title: string; desc: string; solution: string } => {
   const errMsg = String(err?.message || err || "").toLowerCase();
@@ -1041,6 +1042,9 @@ export default function SettingsView() {
 
   return (
     <div className="space-y-6">
+
+      {/* Columba.az Sifarişçi Paneli & Warehouse Stock Integration */}
+      <ColumbaSyncPanel />
 
       {/* Main Grid options */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

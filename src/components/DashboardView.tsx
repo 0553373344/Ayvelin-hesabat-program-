@@ -1541,7 +1541,7 @@ export default function DashboardView() {
     // 5. Total Stock count across all products
     const mainStock = products.reduce((sum, p) => sum + (p.stock || 0), 0);
     const columbaStock = couriers.filter(c => c.isDepotBased).reduce((acc, c) => acc + (c.stock_quantity || 0), 0);
-    const totalStock = mainStock + columbaStock;
+    const totalStock = settings.columbaSyncStockToProducts ? mainStock : mainStock + columbaStock;
     const lowStockCount = products.filter(p => {
       const threshold = p.lowStockThreshold !== undefined && p.lowStockThreshold > 0 ? p.lowStockThreshold : 5;
       return p.stock <= threshold;
@@ -1566,7 +1566,7 @@ export default function DashboardView() {
       registeredTodayAmount,
       deliveredTodayAmount
     };
-  }, [sales, products, couriers]);
+  }, [sales, products, couriers, settings.columbaSyncStockToProducts]);
 
   return (
     <div className="space-y-6">

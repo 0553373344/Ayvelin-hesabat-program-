@@ -23,6 +23,16 @@ import {
   Timestamp,
   onSnapshot
 } from "firebase/firestore";
+import {
+  ColumbaDateFilterMode,
+  ColumbaOrderDetail,
+  doesColumbaOrderMatchFilter,
+  extractCsrfAndLoginSnapshot,
+  getBakuTodayYMDString,
+  parseColumbaOrderDetailHtml,
+  parseColumbaOrdersListHtml,
+  parseColumbaProductsHtml,
+} from "./src/utils/columbaParser";
 
 interface LocalFallbackDb {
   sales: Record<string, any>;
@@ -1324,6 +1334,259 @@ app.post("/api/gemini/ai-agent", async (req, res) => {
   }
 
   return res.status(502).json({ success: false, error: "AI model cavab verə bilmədi." });
+});
+
+// =========================================================================
+// COLUMBA.AZ SIFARISCI PANELI INTEGRATION (ORDERS + WAREHOUSE STOCK)
+// =========================================================================
+async function fetchColumbaFromServer(params: {
+  email: string;
+  password: string;
+  dateFilter: ColumbaDateFilterMode;
+  targetYMD: string;
+  maxOrders?: number;
+}) {
+  const { email, password, dateFilter, targetYMD, maxOrders = 15 } = params;
+  const BASE = "https://columba.az";
+  const LOGIN_URL = `${BASE}/sifarisci/login`;
+  const LIVEWIRE_URL = `${BASE}/livewire/update`;
+  const PRODUCTS_URL = `${BASE}/sifarisci/products`;
+  const ORDERS_URL = `${BASE}/sifarisci/orders?activeTab=all`;
+
+  const jar = new Map<string, string>();
+  const ingestCookies = (res: Response) => {
+    const anyHeaders = res.headers as any;
+    const rawList: string[] =
+      typeof anyHeaders.getSetCookie === "function"
+        ? anyHeaders.getSetCookie()
+        : res.headers.get("set-cookie")
+        ? [res.headers.get("set-cookie")!]
+        : [];
+    for (const raw of rawList) {
+      const entries = raw.split(/,\s*(?=[A-Za-z0-9_.-]+=)/);
+      for (const entry of entries) {
+        const pair = entry.split(";")[0]?.trim();
+        if (!pair) continue;
+        const eqIdx = pair.indexOf("=");
+        if (eqIdx > 0) {
+          jar.set(pair.slice(0, eqIdx).trim(), pair.slice(eqIdx + 1).trim());
+        }
+      }
+    }
+  };
+  const cookieHeader = () =>
+    Array.from(jar.entries())
+      .map(([k, v]) => `${k}=${v}`)
+      .join("; ");
+
+  const serverGet = async (url: string) => {
+    const headers: Record<string, string> = {
+      Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36",
+    };
+    const c = cookieHeader();
+    if (c) headers["Cookie"] = c;
+    const res = await fetch(url, { method: "GET", headers });
+    ingestCookies(res);
+    const text = await res.text();
+    return { status: res.status, text };
+  };
+
+  // 1. Login page
+  const loginPage = await serverGet(LOGIN_URL);
+  if (loginPage.status >= 400) {
+    throw new Error(`Columba.az giriş səhifəsi açılmadı (HTTP ${loginPage.status})`);
+  }
+  const { csrfToken, snapshot } = extractCsrfAndLoginSnapshot(loginPage.text);
+  if (!csrfToken || !snapshot) {
+    throw new Error("Columba.az CSRF/Livewire məlumatı oxunmadı.");
+  }
+
+  // 2. Authenticate via Filament Livewire
+  const authHeaders: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+    "X-Livewire": "true",
+    "X-CSRF-TOKEN": csrfToken,
+    Origin: BASE,
+    Referer: LOGIN_URL,
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36",
+  };
+  const xsrf = jar.get("XSRF-TOKEN");
+  if (xsrf) {
+    try {
+      authHeaders["X-XSRF-TOKEN"] = decodeURIComponent(xsrf);
+    } catch {
+      authHeaders["X-XSRF-TOKEN"] = xsrf;
+    }
+  }
+  const c = cookieHeader();
+  if (c) authHeaders["Cookie"] = c;
+
+  const authRes = await fetch(LIVEWIRE_URL, {
+    method: "POST",
+    headers: authHeaders,
+    body: JSON.stringify({
+      _token: csrfToken,
+      components: [
+        {
+          snapshot,
+          updates: {
+            "data.email": email.trim(),
+            "data.password": password,
+            "data.remember": true,
+          },
+          calls: [{ path: "", method: "authenticate", params: [] }],
+        },
+      ],
+    }),
+  });
+  ingestCookies(authRes);
+  const authJson: any = await authRes.json().catch(() => null);
+  const redirectTarget = authJson?.components?.[0]?.effects?.redirect;
+  if (!redirectTarget || !String(redirectTarget).includes("/sifarisci")) {
+    const errs = authJson?.components?.[0]?.memo?.errors;
+    const msg =
+      errs && typeof errs === "object"
+        ? Object.values(errs).flat().join(" ")
+        : "Columba.az giriş uğursuz oldu. Email və ya şifrə yanlışdır.";
+    throw new Error(msg);
+  }
+
+  // 3. Fetch warehouse products and orders list
+  const [productsPage, ordersPage1] = await Promise.all([
+    serverGet(PRODUCTS_URL),
+    serverGet(ORDERS_URL),
+  ]);
+  const products = parseColumbaProductsHtml(productsPage.text);
+  const summaries = parseColumbaOrdersListHtml(ordersPage1.text);
+
+  if (summaries.length >= 10 && dateFilter !== "recent") {
+    const last = summaries[summaries.length - 1];
+    if (!last.scheduledYMD || last.scheduledYMD >= targetYMD || last.completedYMD >= targetYMD) {
+      try {
+        const ordersPage2 = await serverGet(`${ORDERS_URL}&page=2`);
+        const p2 = parseColumbaOrdersListHtml(ordersPage2.text);
+        const seen = new Set(summaries.map((s) => s.id));
+        for (const item of p2) {
+          if (!seen.has(item.id)) summaries.push(item);
+        }
+      } catch {
+        // Optional page 2
+      }
+    }
+  }
+
+  // 4. Fetch detail pages for candidate orders
+  const candidates = summaries.slice(0, maxOrders);
+  const details: ColumbaOrderDetail[] = [];
+  const batchSize = 4;
+  for (let i = 0; i < candidates.length; i += batchSize) {
+    const batch = candidates.slice(i, i + batchSize);
+    const batchRes = await Promise.all(
+      batch.map(async (summary) => {
+        try {
+          const detailPage = await serverGet(summary.detailUrl);
+          return parseColumbaOrderDetailHtml(detailPage.text, summary);
+        } catch {
+          return parseColumbaOrderDetailHtml("", summary);
+        }
+      })
+    );
+    details.push(...batchRes);
+  }
+
+  const filteredOrders = details.filter((o) =>
+    doesColumbaOrderMatchFilter(o, dateFilter, targetYMD)
+  );
+  const totalWarehouseStock = products.reduce((acc, p) => acc + (p.stock || 0), 0);
+
+  return {
+    products,
+    orders: filteredOrders,
+    totalWarehouseStock,
+    fetchedAt: new Date().toISOString(),
+    targetYMD,
+    dateFilter,
+  };
+}
+
+async function resolveColumbaCredentials(bodyEmail?: string, bodyPassword?: string) {
+  let email = (bodyEmail || "").trim();
+  let password = bodyPassword || "";
+
+  if (!email || !password) {
+    try {
+      const settingsSnap = await getDoc(doc(db, "settings", "general"));
+      if (settingsSnap.exists()) {
+        const data = settingsSnap.data();
+        if (!email && typeof data?.columbaEmail === "string") email = data.columbaEmail.trim();
+        if (!password && typeof data?.columbaPassword === "string") password = data.columbaPassword;
+      }
+    } catch {
+      // Fallback to env vars
+    }
+  }
+
+  if (!email) email = (process.env.COLUMBA_EMAIL || "").trim();
+  if (!password) password = process.env.COLUMBA_PASSWORD || "";
+
+  return { email, password };
+}
+
+app.post("/api/columba/test", async (req, res) => {
+  try {
+    const { email, password } = await resolveColumbaCredentials(req.body?.email, req.body?.password);
+    if (!email || !password) {
+      return res.status(400).json({ success: false, error: "Columba.az email və şifrəsi daxil edilməyib." });
+    }
+    const snapshot = await fetchColumbaFromServer({
+      email,
+      password,
+      dateFilter: "recent",
+      targetYMD: getBakuTodayYMDString(),
+      maxOrders: 3,
+    });
+    return res.json({
+      success: true,
+      productsCount: snapshot.products.length,
+      totalWarehouseStock: snapshot.totalWarehouseStock,
+      products: snapshot.products,
+    });
+  } catch (err: any) {
+    return res.status(400).json({ success: false, error: err?.message || "Columba.az bağlantısı uğursuz oldu." });
+  }
+});
+
+app.post("/api/columba/fetch", async (req, res) => {
+  try {
+    const { email, password } = await resolveColumbaCredentials(req.body?.email, req.body?.password);
+    if (!email || !password) {
+      return res.status(400).json({ success: false, error: "Columba.az email və şifrəsi daxil edilməyib." });
+    }
+    const dateFilter: ColumbaDateFilterMode =
+      req.body?.dateFilter === "today_created" ||
+      req.body?.dateFilter === "today_all" ||
+      req.body?.dateFilter === "recent"
+        ? req.body.dateFilter
+        : "today_all";
+    const targetYMD =
+      typeof req.body?.targetYMD === "string" && /^\d{4}-\d{2}-\d{2}$/.test(req.body.targetYMD)
+        ? req.body.targetYMD
+        : getBakuTodayYMDString();
+
+    const snapshot = await fetchColumbaFromServer({
+      email,
+      password,
+      dateFilter,
+      targetYMD,
+      maxOrders: 15,
+    });
+    return res.json({ success: true, snapshot });
+  } catch (err: any) {
+    console.error("[Columba API] Fetch error:", err?.message || err);
+    return res.status(502).json({ success: false, error: err?.message || "Columba.az məlumatı alınmadı." });
+  }
 });
 
 /**

@@ -50,6 +50,11 @@ export interface Product {
   imageUrl?: string;
   stockHistory: StockHistoryItem[];
   notes?: string;
+  columbaProductId?: string;
+  columbaSku?: string;
+  columbaProductName?: string;
+  columbaStock?: number;
+  columbaSyncedAt?: string;
 }
 
 export interface Courier {
@@ -113,6 +118,11 @@ export interface Sale {
   telegramMessageId?: string;
   telegram_message_id?: string;
   incomingTelegramMessageId?: string;
+  columbaOrderId?: string;
+  columbaStatus?: string;
+  columbaDeliveryStatus?: string;
+  columbaRegion?: string;
+  columbaScheduledDate?: string;
 }
 
 export interface DeliveryProvider {
@@ -202,6 +212,12 @@ export interface Settings {
   geminiApiKey?: string;
   loyaltyRatio?: number; // AZN spent for 1 Point
   loyaltyRewards?: LoyaltyReward[];
+  columbaEmail?: string;
+  columbaPassword?: string;
+  columbaAutoSync?: boolean;
+  columbaLastSyncAt?: string;
+  columbaSyncStockToProducts?: boolean;
+  columbaDateFilter?: "today_created" | "today_all" | "recent";
 }
 
 export interface Toast {
