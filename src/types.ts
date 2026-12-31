@@ -50,6 +50,11 @@ export interface Product {
   imageUrl?: string;
   stockHistory: StockHistoryItem[];
   notes?: string;
+  columbaProductId?: string;
+  columbaSku?: string;
+  columbaProductName?: string;
+  columbaStock?: number;
+  columbaSyncedAt?: string;
 }
 
 export interface Courier {
@@ -113,6 +118,11 @@ export interface Sale {
   telegramMessageId?: string;
   telegram_message_id?: string;
   incomingTelegramMessageId?: string;
+  columbaOrderId?: string;
+  columbaStatus?: string;
+  columbaDeliveryStatus?: string;
+  columbaRegion?: string;
+  columbaScheduledDate?: string;
 }
 
 export interface DeliveryProvider {
@@ -186,6 +196,27 @@ export interface LoyaltyReward {
   description?: string;
 }
 
+export interface WhatsAppGatewayConfig {
+  provider: "green_api" | "ultramsg" | "evolution" | "meta_cloud";
+  // Green-API (Personal WhatsApp QR — free developer plan available)
+  greenApiUrl?: string;
+  greenIdInstance?: string;
+  greenApiToken?: string;
+  // UltraMsg (Personal WhatsApp QR)
+  ultramsgInstanceId?: string;
+  ultramsgToken?: string;
+  // Evolution API (Self-hosted WhatsApp QR)
+  evolutionBaseUrl?: string;
+  evolutionInstance?: string;
+  evolutionApiKey?: string;
+  // Official Meta WhatsApp Cloud API
+  metaPhoneNumberId?: string;
+  metaAccessToken?: string;
+  metaMode?: "template" | "text";
+  metaTemplateName?: string;
+  metaLanguageCode?: string;
+}
+
 export interface Settings {
   id: string; // e.g. "general"
   businessName: string;
@@ -197,13 +228,23 @@ export interface Settings {
   logoUrl?: string;
   telegramBotToken?: string;
   telegramChatId?: string;
+  autoSendTelegramOnNewOrder?: boolean;
+  dailySalesGoal?: number;
+  geminiApiKey?: string;
   loyaltyRatio?: number; // AZN spent for 1 Point
   loyaltyRewards?: LoyaltyReward[];
+  columbaEmail?: string;
+  columbaPassword?: string;
+  columbaAutoSync?: boolean;
+  columbaLastSyncAt?: string;
+  columbaSyncStockToProducts?: boolean;
+  columbaDateFilter?: "today_created" | "today_all" | "recent";
+  whatsappGateway?: WhatsAppGatewayConfig;
 }
 
 export interface Toast {
   id: string;
-  type: "success" | "warning" | "info";
+  type: "success" | "warning" | "info" | "error";
   title: string;
   content: string;
 }

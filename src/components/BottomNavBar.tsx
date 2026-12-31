@@ -29,10 +29,12 @@ function BottomNavBar() {
       style={{
         borderRadius: "28px 28px 0 0",
         boxShadow: "0 -10px 30px rgba(14,14,14,0.08)",
-        paddingBottom: "env(safe-area-inset-bottom)",
+        paddingBottom: "var(--app-safe-bottom)",
+        paddingLeft: "var(--app-safe-left)",
+        paddingRight: "var(--app-safe-right)",
       }}
     >
-      <div className="relative flex items-end justify-between h-[68px] max-w-md mx-auto px-3">
+      <div className="relative flex items-end justify-between h-[68px] max-w-md md:max-w-xl mx-auto px-3 md:px-6">
         {navItems.map((item) => {
           const Icon = item.icon;
 
@@ -47,11 +49,11 @@ function BottomNavBar() {
                     navigate("/sales");
                     setTimeout(() => setIsNewOrderOpen(true), 50);
                   }}
-                  className="w-14 h-14 -mt-7 rounded-full bg-ink text-lime flex items-center justify-center active:scale-90 transition-transform ring-[6px] ring-white shadow-lg"
+                  className="bottom-nav-fab w-14 h-14 -mt-7 rounded-full bg-ink text-lime flex items-center justify-center active:scale-90 transition-transform ring-[6px] ring-white shadow-lg"
                 >
                   <Icon className="w-6 h-6" strokeWidth={2.5} />
                 </button>
-                <span className="mt-1 text-[10px] font-semibold text-ink">{item.label}</span>
+                <span className="mt-1 text-[10px] font-semibold text-ink dark:text-slate-100">{item.label}</span>
               </div>
             );
           }
@@ -68,12 +70,12 @@ function BottomNavBar() {
             >
               <span
                 className={`flex items-center justify-center w-10 h-7 rounded-full transition-colors ${
-                  isActive ? "bg-lime text-ink" : "text-slate-400"
+                  isActive ? "bg-lime text-ink" : "text-slate-400 dark:text-slate-400"
                 }`}
               >
                 <Icon className="w-[20px] h-[20px]" strokeWidth={isActive ? 2.4 : 1.8} />
               </span>
-              <span className={`text-[10px] font-semibold ${isActive ? "text-ink" : "text-slate-400"}`}>
+              <span className={`text-[10px] font-semibold ${isActive ? "text-ink dark:text-slate-100" : "text-slate-400 dark:text-slate-400"}`}>
                 {item.label}
               </span>
             </button>

@@ -4,6 +4,7 @@ import { useData } from "../context/DataContext";
 import { motion, AnimatePresence } from "motion/react";
 import ReusableCard from "./ReusableCard";
 import YearlyMonthlyComparisonTable from "./YearlyMonthlyComparisonTable";
+import DailyGoalWidget from "./DailyGoalWidget";
 import { 
   TrendingUp, 
   TrendingDown, 
@@ -364,7 +365,7 @@ function RealTimeNotificationCenter() {
                         </span>
                       </div>
                       <p className="text-[11px] text-slate-650 font-medium">Müştəri: <b className="text-slate-800">{order.customerName}</b></p>
-                      <p className="text-[10px] text-slate-450 truncate max-w-xs">{order.address}</p>
+                      <p className="text-[10px] text-slate-400 truncate max-w-xs">{order.address}</p>
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
@@ -449,7 +450,7 @@ function RealTimeNotificationCenter() {
         </div>
       ) : (
         /* Empty / Standard Beautiful State */
-        <div className="py-8 flex flex-col items-center justify-center text-center space-y-2 bg-emerald-50/20 border border-emerald-150/45 rounded-2xl p-4">
+        <div className="py-8 flex flex-col items-center justify-center text-center space-y-2 bg-emerald-50/20 border border-emerald-200/45 rounded-2xl p-4">
           <div className="p-3 bg-emerald-50 text-emerald-600 rounded-full animate-bounce">
             <CheckCircle2 className="w-6 h-6" />
           </div>
@@ -1540,7 +1541,7 @@ export default function DashboardView() {
     // 5. Total Stock count across all products
     const mainStock = products.reduce((sum, p) => sum + (p.stock || 0), 0);
     const columbaStock = couriers.filter(c => c.isDepotBased).reduce((acc, c) => acc + (c.stock_quantity || 0), 0);
-    const totalStock = mainStock + columbaStock;
+    const totalStock = settings.columbaSyncStockToProducts ? mainStock : mainStock + columbaStock;
     const lowStockCount = products.filter(p => {
       const threshold = p.lowStockThreshold !== undefined && p.lowStockThreshold > 0 ? p.lowStockThreshold : 5;
       return p.stock <= threshold;
@@ -1565,7 +1566,7 @@ export default function DashboardView() {
       registeredTodayAmount,
       deliveredTodayAmount
     };
-  }, [sales, products, couriers]);
+  }, [sales, products, couriers, settings.columbaSyncStockToProducts]);
 
   return (
     <div className="space-y-6">
@@ -1591,6 +1592,8 @@ export default function DashboardView() {
             ))}
           </select>
         </div>
+
+        <DailyGoalWidget />
 
         <div className="grid grid-cols-1 lg:grid-cols-5 gap-4">
           {/* Black profit card */}
@@ -3194,7 +3197,7 @@ export default function DashboardView() {
                   {["B.E", "Ç.A", "Ç.", "C.A", "C.", "Ş.", "B."].map((day, dIdx) => {
                     return (
                       <div key={dIdx} className="space-y-1">
-                        <div className="text-[10px] text-center font-bold text-slate-450 mb-1.5">{day}</div>
+                        <div className="text-[10px] text-center font-bold text-slate-400 mb-1.5">{day}</div>
                         {[9, 12, 15, 18, 21].map((hour) => {
                           const hits = sales.filter(s => {
                             const dt = new Date(getOrderTrackingDate(s));

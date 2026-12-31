@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from "react";
 import { useData } from "../context/DataContext";
 import { useLocation } from "react-router-dom";
 import { motion, AnimatePresence } from "motion/react";
+import { apiUrl } from "../utils/apiConfig";
 import { 
   Plus, 
   Search, 
@@ -25,8 +26,10 @@ import {
   ShoppingBag,
   Sparkles,
   Bot,
-  Send
+  Send,
+  MessageCircle
 } from "lucide-react";
+import { Capacitor } from "@capacitor/core";
 import { Sale, Customer, Product, Courier, SaleItem } from "../types";
 import { formatCurrency, formatDateAZ } from "../utils/xlsEngine";
 import { formatPhoneNumber } from "../utils/phoneFormatter";
@@ -34,7 +37,10 @@ import { formatDisplayOrderNumber, getBakuDateRange, getBakuTodayYMD, getOrderRe
 import { db } from "../firebase";
 import { doc, getDoc, setDoc, deleteDoc, updateDoc, Timestamp } from "firebase/firestore";
 import { sendTelegramNewOrder, syncOrderStatusToTelegram } from "../utils/telegramService";
+import { printOrShareHtmlDocument } from "../utils/nativeExport";
+import { buildOrderReceiptHtml, openWhatsAppOrder } from "../utils/whatsappHelper";
 import { useDeliveryBranches, useDeliveryTariffs } from "../hooks/useDelivery";
+import ColumbaSyncPanel from "./ColumbaSyncPanel";
 const SearchableSelect = ({ options, value, onChange, placeholder }: { options: {id: string, label: string}[], value: string, onChange: (val: string) => void, placeholder: string }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
@@ -108,6 +114,7 @@ export default function SalesView() {
 
   const [editingSale, setEditingSale] = useState<Sale | null>(null);
   const [historyCustomerPhone, setHistoryCustomerPhone] = useState<string | null>(null);
+  const [isColumbaModalOpen, setIsColumbaModalOpen] = useState(false);
 
   const historySales = useMemo(() => {
     if (!historyCustomerPhone) return [];
@@ -408,7 +415,7 @@ export default function SalesView() {
 
     setIsAiLoading(true);
     try {
-      const response = await fetch("/api/gemini/parse-order", {
+      const response = await fetch(apiUrl("/api/gemini/parse-order"), {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -977,6 +984,18 @@ export default function SalesView() {
   };
 
   const triggerPrinter = (sale: Sale) => {
+    if (Capacitor.isNativePlatform()) {
+      const html = buildOrderReceiptHtml(sale, settings.businessName || "Ayvelin");
+      printOrShareHtmlDocument(html, `Sifariş Qaiməsi #${sale.orderNumber}`, `Qaime_${sale.orderNumber || sale.id}.html`).catch((err) => {
+        console.error("Native receipt share error:", err);
+        addToast({
+          type: "error",
+          title: "Paylaşım Xətası",
+          content: "Qaimə faylı paylaşıla bilmədi."
+        });
+      });
+      return;
+    }
     setPrintTarget(sale);
     setTimeout(() => {
       window.print();
@@ -1093,6 +1112,15 @@ export default function SalesView() {
             <option value="çatdırılıb">🟢 Çatdırılıb</option>
             <option value="ləğv edilib">🔴 Ləğv olundu</option>
           </select>
+
+          {/* Columba.az Quick Sync Button */}
+          <button
+            onClick={() => setIsColumbaModalOpen(true)}
+            className="px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-xl text-xs font-extrabold active:scale-95 transition-all flex items-center gap-1.5 shadow-sm cursor-pointer"
+            title="Columba.az sifarişlərini və anbar stokunu sinxronlaşdır"
+          >
+            <Truck className="w-4 h-4" /> Columba.az
+          </button>
 
           {/* New Sale Button */}
           <button 
@@ -1356,6 +1384,25 @@ export default function SalesView() {
                       {/* Operations */}
                       <td className="py-3 px-5 text-right whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1.5">
+                          {sale.customerPhone && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const ok = openWhatsAppOrder(sale, settings.businessName || "Ayvelin");
+                                if (!ok) {
+                                  addToast({
+                                    type: "warning",
+                                    title: "WhatsApp",
+                                    content: "Müştərinin telefon nömrəsi düzgün formatda deyil."
+                                  });
+                                }
+                              }}
+                              title="WhatsApp ilə sifariş məlumatı göndər"
+                              className="p-2 text-emerald-600 hover:bg-emerald-50 rounded-lg transition-all"
+                            >
+                              <MessageCircle className="w-4 h-4" />
+                            </button>
+                          )}
                           <button 
                             onClick={() => openEditSalePanel(sale)}
                             title="Sifarişi Redaktə Et"
@@ -1539,7 +1586,7 @@ export default function SalesView() {
                     {/* AI Assistant Quick Filler Row */}
                     <div className="border border-indigo-100 bg-gradient-to-br from-indigo-50/20 via-white to-slate-50/40 rounded-2xl p-3.5 shadow-xs space-y-2.5">
                       <div className="flex justify-between items-center animate-fade-in">
-                        <div className="flex items-center gap-1.5 text-slate-805 font-extrabold text-xs">
+                        <div className="flex items-center gap-1.5 text-slate-800 font-extrabold text-xs">
                           <Sparkles className="w-4 h-4 text-indigo-500" />
                           <span>AI Köməkçi Operator (Sərbəst Mətn)</span>
                         </div>
@@ -1598,7 +1645,7 @@ export default function SalesView() {
                       ) : (
                         <div 
                           onClick={() => setShowAiBox(true)} 
-                          className="text-[10px] text-slate-500 hover:text-indigo-650 cursor-pointer italic flex items-center gap-1.5 py-0.5"
+                          className="text-[10px] text-slate-500 hover:text-indigo-600 cursor-pointer italic flex items-center gap-1.5 py-0.5"
                         >
                           <Bot className="w-4 h-4 text-indigo-400" />
                           <span>Mətndən bütün sifariş sahələrini AI ilə avtomatik doldurmaq üçün vurun...</span>
@@ -2540,6 +2587,29 @@ export default function SalesView() {
           </>
         )}
       </AnimatePresence>
+
+      {/* Columba.az Sync Modal */}
+      {isColumbaModalOpen && (
+        <div
+          className="fixed inset-0 z-[120] bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 overflow-y-auto"
+          onClick={() => setIsColumbaModalOpen(false)}
+        >
+          <div
+            className="relative w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-3xl shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => setIsColumbaModalOpen(false)}
+              className="absolute top-3.5 right-3.5 z-10 p-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-500 hover:text-slate-800 dark:text-slate-300"
+              aria-label="Bağla"
+            >
+              <X className="w-4 h-4" />
+            </button>
+            <ColumbaSyncPanel compact />
+          </div>
+        </div>
+      )}
 
     </div>
   );

@@ -23,6 +23,16 @@ import {
   Timestamp,
   onSnapshot
 } from "firebase/firestore";
+import {
+  ColumbaDateFilterMode,
+  ColumbaOrderDetail,
+  doesColumbaOrderMatchFilter,
+  extractCsrfAndLoginSnapshot,
+  getBakuTodayYMDString,
+  parseColumbaOrderDetailHtml,
+  parseColumbaOrdersListHtml,
+  parseColumbaProductsHtml,
+} from "./src/utils/columbaParser";
 
 interface LocalFallbackDb {
   sales: Record<string, any>;
@@ -248,11 +258,32 @@ const httpServer = createHttpServer(app);
 const wss = new WebSocketServer({ server: httpServer, path: "/live" });
 
 app.use(compression());
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  const allowedOrigins = new Set([
+    "https://localhost",
+    "http://localhost",
+    "capacitor://localhost",
+    "ionic://localhost",
+  ]);
+  if (origin && (allowedOrigins.has(origin) || req.path.startsWith("/api/"))) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+    res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+  }
+  if (req.method === "OPTIONS" && req.path.startsWith("/api/")) {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
 app.use(express.json({ limit: "50mb" }));
 app.use(express.urlencoded({ limit: "50mb", extended: true }));
 
 let isTelegramReady = false;
 let isPollingPaused = false;
+let isPollInFlight = false;
 const processedMessageIds = new Set<string>();
 
 // Dynamic URL Tracker Middleware for Cloud Function webhook forwarding
@@ -332,9 +363,9 @@ const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes cache
 /**
  * Dynamically resolves Telegram bot token and Group Chat ID, checking Firestore first. Cached with 5 min TTL.
  */
-async function getTelegramCredentials() {
+async function getTelegramCredentials(forceRefresh = false) {
   const now = Date.now();
-  if (cachedCredentials && (now - cachedCredentials.lastFetched < CACHE_TTL_MS)) {
+  if (!forceRefresh && cachedCredentials && (now - cachedCredentials.lastFetched < CACHE_TTL_MS)) {
     return cachedCredentials;
   }
 
@@ -345,8 +376,8 @@ async function getTelegramCredentials() {
     if (settingsDoc && typeof settingsDoc.exists === "function" && settingsDoc.exists()) {
       const data = settingsDoc.data();
       if (data) {
-        if (data.telegramBotToken) botToken = data.telegramBotToken;
-        if (data.telegramChatId) chatId = data.telegramChatId;
+        if (typeof data.telegramBotToken === "string" && data.telegramBotToken.trim()) botToken = data.telegramBotToken.trim();
+        if (typeof data.telegramChatId === "string" && data.telegramChatId.trim()) chatId = data.telegramChatId.trim();
       }
     }
     cachedCredentials = { botToken, chatId, lastFetched: now };
@@ -535,9 +566,19 @@ app.get("/api/fallback-data", (req, res) => {
 });
 
 // Secure Server-side Telegram Bot Proxies to bypass client CORS restrictions
+app.post("/api/telegram/refresh-credentials", async (_req, res) => {
+  try {
+    cachedCredentials = null;
+    await getTelegramCredentials(true);
+    return res.json({ success: true });
+  } catch (err: any) {
+    return res.json({ success: false, error: err?.message || String(err) });
+  }
+});
+
 app.get("/api/telegram/status", async (req, res) => {
   try {
-    const { botToken } = await getTelegramCredentials();
+    const { botToken } = await getTelegramCredentials(true);
     const data = await fetchTelegramWithRetry(`https://api.telegram.org/bot${botToken}/getMe`, {
       method: "GET"
     });
@@ -572,7 +613,7 @@ app.post("/api/telegram/webhook", async (req, res) => {
 app.post("/api/telegram/test", async (req, res) => {
   const { text } = req.body;
   try {
-    const { botToken, chatId } = await getTelegramCredentials();
+    const { botToken, chatId } = await getTelegramCredentials(true);
     const payload = {
       chat_id: chatId,
       text: text || "Ayvel Diaqnostika sınaq mesajı."
@@ -773,20 +814,33 @@ async function getLiveContextData() {
   const todayStr = `${partMap.year}-${partMap.month}-${partMap.day}`; // YYYY-MM-DD
   const curMonth = todayStr.substring(0, 7); // YYYY-MM
 
-  // Today stats
+  const toBakuYMD = (val: any): string => {
+    if (!val) return "";
+    let d: Date;
+    if (typeof val === "string") d = new Date(val);
+    else if (typeof val?.toDate === "function") d = val.toDate();
+    else if (typeof val?.seconds === "number") d = new Date(val.seconds * 1000);
+    else return "";
+    if (isNaN(d.getTime())) return typeof val === "string" ? val.substring(0, 10) : "";
+    const p = Object.fromEntries(formatter.formatToParts(d).map(x => [x.type, x.value]));
+    return `${p.year}-${p.month}-${p.day}`;
+  };
+
+  // Today stats (Baku timezone; delivered revenue uses deliveredAt/delivery_date when available)
   const todaySales = sales.filter((s: any) => {
-    const sDate = s.createdAt ? s.createdAt.substring(0, 10) : "";
-    return sDate === todayStr && s.status === "çatdırılıb";
+    if (s.status !== "çatdırılıb") return false;
+    const sDate = toBakuYMD(s.delivery_date || s.deliveredAt || s.createdAt);
+    return sDate === todayStr;
   });
   const todayRev = todaySales.reduce((acc, s) => acc + (s.totalAmount || 0), 0);
   
   const todayCount = sales.filter((s: any) => {
-    const sDate = s.createdAt ? s.createdAt.substring(0, 10) : "";
+    const sDate = toBakuYMD(s.createdAt);
     return sDate === todayStr;
   }).length;
 
   const todayExp = expenses.filter((e: any) => {
-    const eDate = e.date ? e.date.substring(0, 10) : "";
+    const eDate = e.date ? e.date.substring(0, 10) : toBakuYMD(e.createdAt);
     return eDate === todayStr;
   }).reduce((acc, e) => acc + (e.amount || 0), 0);
 
@@ -1228,6 +1282,310 @@ MÜHÜM QAYDALAR VƏ CAVAB STRATEGİYASI:
   } catch (err: any) {
     console.error("Error in /api/gemini/master-agent:", err);
     res.status(500).json({ error: err.message || "Master AI Agent cavab verə bilmədi." });
+  }
+});
+
+/**
+ * Structured AI Agent Endpoint for Autonomous Monitoring & Problem-Solving Agents
+ */
+app.post("/api/gemini/ai-agent", async (req, res) => {
+  const { systemInstruction, userPrompt } = req.body || {};
+  if (!userPrompt || typeof userPrompt !== "string") {
+    return res.status(400).json({ success: false, error: "Sorğu mətni boş olmamalıdır." });
+  }
+
+  let runtimeKey = process.env.GEMINI_API_KEY || "";
+  try {
+    const sSnap = await getDoc(doc(db, "settings", "general"));
+    if (sSnap && typeof sSnap.exists === "function" && sSnap.exists()) {
+      const k = sSnap.data()?.geminiApiKey;
+      if (typeof k === "string" && k.trim()) {
+        runtimeKey = k.trim();
+      }
+    }
+  } catch {
+    // fallback to env key
+  }
+
+  if (!runtimeKey) {
+    return res.status(503).json({ success: false, error: "GEMINI_API_KEY konfiqurasiya edilməyib." });
+  }
+
+  const agentClient = new GoogleGenAI({ apiKey: runtimeKey });
+  const models = ["gemini-helium", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"];
+
+  for (const model of models) {
+    try {
+      const response = await agentClient.models.generateContent({
+        model,
+        contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+        config: {
+          systemInstruction: typeof systemInstruction === "string" ? systemInstruction : undefined,
+          temperature: 0.35,
+          responseMimeType: "application/json",
+        },
+      });
+      if (response.text) {
+        return res.json({ success: true, model, result: response.text });
+      }
+    } catch (err: any) {
+      console.warn(`[AI Agent] Model ${model} failed:`, err?.message || String(err));
+    }
+  }
+
+  return res.status(502).json({ success: false, error: "AI model cavab verə bilmədi." });
+});
+
+// =========================================================================
+// COLUMBA.AZ SIFARISCI PANELI INTEGRATION (ORDERS + WAREHOUSE STOCK)
+// =========================================================================
+async function fetchColumbaFromServer(params: {
+  email: string;
+  password: string;
+  dateFilter: ColumbaDateFilterMode;
+  targetYMD: string;
+  maxOrders?: number;
+}) {
+  const { email, password, dateFilter, targetYMD, maxOrders = 15 } = params;
+  const BASE = "https://columba.az";
+  const LOGIN_URL = `${BASE}/sifarisci/login`;
+  const LIVEWIRE_URL = `${BASE}/livewire/update`;
+  const PRODUCTS_URL = `${BASE}/sifarisci/products`;
+  const ORDERS_URL = `${BASE}/sifarisci/orders?activeTab=all`;
+
+  const jar = new Map<string, string>();
+  const ingestCookies = (res: Response) => {
+    const anyHeaders = res.headers as any;
+    const rawList: string[] =
+      typeof anyHeaders.getSetCookie === "function"
+        ? anyHeaders.getSetCookie()
+        : res.headers.get("set-cookie")
+        ? [res.headers.get("set-cookie")!]
+        : [];
+    for (const raw of rawList) {
+      const entries = raw.split(/,\s*(?=[A-Za-z0-9_.-]+=)/);
+      for (const entry of entries) {
+        const pair = entry.split(";")[0]?.trim();
+        if (!pair) continue;
+        const eqIdx = pair.indexOf("=");
+        if (eqIdx > 0) {
+          jar.set(pair.slice(0, eqIdx).trim(), pair.slice(eqIdx + 1).trim());
+        }
+      }
+    }
+  };
+  const cookieHeader = () =>
+    Array.from(jar.entries())
+      .map(([k, v]) => `${k}=${v}`)
+      .join("; ");
+
+  const serverGet = async (url: string) => {
+    const headers: Record<string, string> = {
+      Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36",
+    };
+    const c = cookieHeader();
+    if (c) headers["Cookie"] = c;
+    const res = await fetch(url, { method: "GET", headers });
+    ingestCookies(res);
+    const text = await res.text();
+    return { status: res.status, text };
+  };
+
+  // 1. Login page
+  const loginPage = await serverGet(LOGIN_URL);
+  if (loginPage.status >= 400) {
+    throw new Error(`Columba.az giriş səhifəsi açılmadı (HTTP ${loginPage.status})`);
+  }
+  const { csrfToken, snapshot } = extractCsrfAndLoginSnapshot(loginPage.text);
+  if (!csrfToken || !snapshot) {
+    throw new Error("Columba.az CSRF/Livewire məlumatı oxunmadı.");
+  }
+
+  // 2. Authenticate via Filament Livewire
+  const authHeaders: Record<string, string> = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+    "X-Livewire": "true",
+    "X-CSRF-TOKEN": csrfToken,
+    Origin: BASE,
+    Referer: LOGIN_URL,
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36",
+  };
+  const xsrf = jar.get("XSRF-TOKEN");
+  if (xsrf) {
+    try {
+      authHeaders["X-XSRF-TOKEN"] = decodeURIComponent(xsrf);
+    } catch {
+      authHeaders["X-XSRF-TOKEN"] = xsrf;
+    }
+  }
+  const c = cookieHeader();
+  if (c) authHeaders["Cookie"] = c;
+
+  const authRes = await fetch(LIVEWIRE_URL, {
+    method: "POST",
+    headers: authHeaders,
+    body: JSON.stringify({
+      _token: csrfToken,
+      components: [
+        {
+          snapshot,
+          updates: {
+            "data.email": email.trim(),
+            "data.password": password,
+            "data.remember": true,
+          },
+          calls: [{ path: "", method: "authenticate", params: [] }],
+        },
+      ],
+    }),
+  });
+  ingestCookies(authRes);
+  const authJson: any = await authRes.json().catch(() => null);
+  const redirectTarget = authJson?.components?.[0]?.effects?.redirect;
+  if (!redirectTarget || !String(redirectTarget).includes("/sifarisci")) {
+    const errs = authJson?.components?.[0]?.memo?.errors;
+    const msg =
+      errs && typeof errs === "object"
+        ? Object.values(errs).flat().join(" ")
+        : "Columba.az giriş uğursuz oldu. Email və ya şifrə yanlışdır.";
+    throw new Error(msg);
+  }
+
+  // 3. Fetch warehouse products and orders list
+  const [productsPage, ordersPage1] = await Promise.all([
+    serverGet(PRODUCTS_URL),
+    serverGet(ORDERS_URL),
+  ]);
+  const products = parseColumbaProductsHtml(productsPage.text);
+  const summaries = parseColumbaOrdersListHtml(ordersPage1.text);
+
+  if (summaries.length >= 10 && dateFilter !== "recent") {
+    const last = summaries[summaries.length - 1];
+    if (!last.scheduledYMD || last.scheduledYMD >= targetYMD || last.completedYMD >= targetYMD) {
+      try {
+        const ordersPage2 = await serverGet(`${ORDERS_URL}&page=2`);
+        const p2 = parseColumbaOrdersListHtml(ordersPage2.text);
+        const seen = new Set(summaries.map((s) => s.id));
+        for (const item of p2) {
+          if (!seen.has(item.id)) summaries.push(item);
+        }
+      } catch {
+        // Optional page 2
+      }
+    }
+  }
+
+  // 4. Fetch detail pages for candidate orders
+  const candidates = summaries.slice(0, maxOrders);
+  const details: ColumbaOrderDetail[] = [];
+  const batchSize = 4;
+  for (let i = 0; i < candidates.length; i += batchSize) {
+    const batch = candidates.slice(i, i + batchSize);
+    const batchRes = await Promise.all(
+      batch.map(async (summary) => {
+        try {
+          const detailPage = await serverGet(summary.detailUrl);
+          return parseColumbaOrderDetailHtml(detailPage.text, summary);
+        } catch {
+          return parseColumbaOrderDetailHtml("", summary);
+        }
+      })
+    );
+    details.push(...batchRes);
+  }
+
+  const filteredOrders = details.filter((o) =>
+    doesColumbaOrderMatchFilter(o, dateFilter, targetYMD)
+  );
+  const totalWarehouseStock = products.reduce((acc, p) => acc + (p.stock || 0), 0);
+
+  return {
+    products,
+    orders: filteredOrders,
+    totalWarehouseStock,
+    fetchedAt: new Date().toISOString(),
+    targetYMD,
+    dateFilter,
+  };
+}
+
+async function resolveColumbaCredentials(bodyEmail?: string, bodyPassword?: string) {
+  let email = (bodyEmail || "").trim();
+  let password = bodyPassword || "";
+
+  if (!email || !password) {
+    try {
+      const settingsSnap = await getDoc(doc(db, "settings", "general"));
+      if (settingsSnap.exists()) {
+        const data = settingsSnap.data();
+        if (!email && typeof data?.columbaEmail === "string") email = data.columbaEmail.trim();
+        if (!password && typeof data?.columbaPassword === "string") password = data.columbaPassword;
+      }
+    } catch {
+      // Fallback to env vars
+    }
+  }
+
+  if (!email) email = (process.env.COLUMBA_EMAIL || "").trim();
+  if (!password) password = process.env.COLUMBA_PASSWORD || "";
+
+  return { email, password };
+}
+
+app.post("/api/columba/test", async (req, res) => {
+  try {
+    const { email, password } = await resolveColumbaCredentials(req.body?.email, req.body?.password);
+    if (!email || !password) {
+      return res.status(400).json({ success: false, error: "Columba.az email və şifrəsi daxil edilməyib." });
+    }
+    const snapshot = await fetchColumbaFromServer({
+      email,
+      password,
+      dateFilter: "recent",
+      targetYMD: getBakuTodayYMDString(),
+      maxOrders: 3,
+    });
+    return res.json({
+      success: true,
+      productsCount: snapshot.products.length,
+      totalWarehouseStock: snapshot.totalWarehouseStock,
+      products: snapshot.products,
+    });
+  } catch (err: any) {
+    return res.status(400).json({ success: false, error: err?.message || "Columba.az bağlantısı uğursuz oldu." });
+  }
+});
+
+app.post("/api/columba/fetch", async (req, res) => {
+  try {
+    const { email, password } = await resolveColumbaCredentials(req.body?.email, req.body?.password);
+    if (!email || !password) {
+      return res.status(400).json({ success: false, error: "Columba.az email və şifrəsi daxil edilməyib." });
+    }
+    const dateFilter: ColumbaDateFilterMode =
+      req.body?.dateFilter === "today_created" ||
+      req.body?.dateFilter === "today_all" ||
+      req.body?.dateFilter === "recent"
+        ? req.body.dateFilter
+        : "today_all";
+    const targetYMD =
+      typeof req.body?.targetYMD === "string" && /^\d{4}-\d{2}-\d{2}$/.test(req.body.targetYMD)
+        ? req.body.targetYMD
+        : getBakuTodayYMDString();
+
+    const snapshot = await fetchColumbaFromServer({
+      email,
+      password,
+      dateFilter,
+      targetYMD,
+      maxOrders: 15,
+    });
+    return res.json({ success: true, snapshot });
+  } catch (err: any) {
+    console.error("[Columba API] Fetch error:", err?.message || err);
+    return res.status(502).json({ success: false, error: err?.message || "Columba.az məlumatı alınmadı." });
   }
 });
 
@@ -2170,16 +2528,22 @@ function compareParsedItemsWithSaleItems(parsedProducts: any[], saleItems: any[]
  */
 async function runTelegramSyncCheck(): Promise<{ processedCount: number; duplicatedCount: number; info?: string }> {
   isPollingPaused = true;
-  await new Promise(resolve => setTimeout(resolve, 3000));
+  // Wait for any in-flight getUpdates poll (up to 7s) to finish cleanly to avoid 409 Conflict
+  const waitStart = Date.now();
+  while (isPollInFlight && Date.now() - waitStart < 7000) {
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+
+  let webhookUrl = "";
+  let activeBotToken = "";
 
   try {
-    const { botToken, chatId } = await getTelegramCredentials();
+    const { botToken, chatId } = await getTelegramCredentials(true);
+    activeBotToken = botToken;
     if (!botToken) {
-      isPollingPaused = false;
       return { processedCount: 0, duplicatedCount: 0, info: "Telegram konfiqurasiya edilməyib." };
     }
 
-    let webhookUrl = "";
     try {
       const docSnap = await getDoc(doc(db, "settings", "telegram_polling"));
       if (docSnap.exists()) {
@@ -2261,7 +2625,8 @@ async function runTelegramSyncCheck(): Promise<{ processedCount: number; duplica
                   if (confirmData && confirmData.result && confirmData.result.message_id) {
                     try {
                       await updateDoc(doc(db, "sales", saleId), {
-                        telegramMessageId: String(confirmData.result.message_id)
+                        telegramMessageId: String(confirmData.result.message_id),
+                        telegram_message_id: String(confirmData.result.message_id)
                       });
                     } catch (_) {}
                   }
@@ -2302,12 +2667,24 @@ async function runTelegramSyncCheck(): Promise<{ processedCount: number; duplica
     processedCount += botScanReport.processedCount;
     duplicatedCount += botScanReport.duplicatedCount;
 
-    isPollingPaused = false;
     return { processedCount, duplicatedCount };
   } catch (err: any) {
     console.error("[Telegram Sync Error]:", err);
-    isPollingPaused = false;
     return { processedCount: 0, duplicatedCount: 0, info: err.message || String(err) };
+  } finally {
+    if (webhookUrl && activeBotToken) {
+      try {
+        await fetch(`https://api.telegram.org/bot${activeBotToken}/setWebhook`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: webhookUrl })
+        });
+        console.log(`[Telegram Sync] Restored webhook: ${webhookUrl}`);
+      } catch (whErr) {
+        console.error("[Telegram Sync] Failed to restore webhook:", whErr);
+      }
+    }
+    isPollingPaused = false;
   }
 }
 
@@ -3068,18 +3445,6 @@ async function handleSingleTelegramUpdate(update: any, botToken: string, default
   if (textMessage.startsWith("/")) {
     console.log(`[Telegram Bot] CLI Command "${textMessage}" received.`);
     await handleTelegramCommand(message.chat.id, textMessage, message.message_id, botToken);
-    
-    // Also proxy-forward commands if the webhook URL exists
-    if (ACTIVE_WEBHOOK_URL) {
-      console.log(`[Telegram Bot] Proxy-forwarding CLI Command to: ${ACTIVE_WEBHOOK_URL}`);
-      fetch(ACTIVE_WEBHOOK_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(update)
-      }).catch(hErr => {
-        console.error("[Telegram Bot] Failed to proxy forward command:", hErr);
-      });
-    }
     return;
   }
 
@@ -3451,7 +3816,13 @@ async function startTelegramPolling() {
       await scanRecentBotGroupMessages(botToken, chatId, 6);
 
       // 2. Poll Telegram getUpdates for messages sent by users
-      const response = await fetch(`https://api.telegram.org/bot${botToken}/getUpdates?offset=${lastOffset}&timeout=5`);
+      isPollInFlight = true;
+      let response: Response;
+      try {
+        response = await fetch(`https://api.telegram.org/bot${botToken}/getUpdates?offset=${lastOffset}&timeout=5`);
+      } finally {
+        isPollInFlight = false;
+      }
       if (!response.ok) {
         const errText = await response.text();
         if (response.status === 409) {
@@ -3557,17 +3928,29 @@ async function processManualMessageAutoDelete(db: any) {
 function listenForSaleStatusUpdates(db: any) {
   console.log("[Real-Time Status Sync] Starting listener on recent sales for Telegram status synchronization...");
   let isInitial = true;
+  const lastSyncedSignature = new Map<string, string>();
   try {
     const qRecentSales = query(collection(db, "sales"), orderBy("createdAt", "desc"), limit(50));
     onSnapshot(qRecentSales, (snapshot) => {
       if (isInitial) {
+        snapshot.docs.forEach((d) => {
+          const s = d.data();
+          lastSyncedSignature.set(d.id, `${s.status}|${s.totalAmount}|${s.address}|${s.courierName}`);
+        });
         isInitial = false;
         return;
       }
       snapshot.docChanges().forEach((change) => {
         if (change.type === "modified") {
           const saleData = change.doc.data();
-          const msgId = saleData.telegramMessageId || saleData.incomingTelegramMessageId || saleData.telegram_message_id;
+          const sig = `${saleData.status}|${saleData.totalAmount}|${saleData.address}|${saleData.courierName}`;
+          if (lastSyncedSignature.get(change.doc.id) === sig) {
+            return;
+          }
+          lastSyncedSignature.set(change.doc.id, sig);
+
+          // Only edit bot-authored messages (avoid editing incoming user message IDs)
+          const msgId = saleData.telegramMessageId || saleData.telegram_message_id;
           if (msgId) {
             console.log(`[Real-Time Status Sync] Sale ${saleData.orderNumber || change.doc.id} modified (Status: ${saleData.status}). Syncing to Telegram msgId ${msgId}...`);
             getTelegramCredentials().then(({ botToken, chatId }) => {

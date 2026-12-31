@@ -22,13 +22,36 @@ import {
   Send,
   ShieldAlert,
   CheckCircle,
-  FileText
+  FileText,
+  Smartphone,
+  Lock,
+  Eye,
+  EyeOff
 } from "lucide-react";
+import { Capacitor } from "@capacitor/core";
 import { exportToExcel, downloadTemplate, formatCurrency } from "../utils/xlsEngine";
+import { exportTextFile } from "../utils/nativeExport";
+import { isAppPinEnabled, setAppPin, disableAppPin } from "../utils/appLock";
+import {
+  apiUrl,
+  getApiBaseUrl,
+  getApiBaseUrlSource,
+  getManualApiBaseUrl,
+  setManualApiBaseUrl,
+  clearManualApiBaseUrl,
+  discoverBackendUrlFromFirestore
+} from "../utils/apiConfig";
 import * as XLSX from "xlsx-js-style";
 import { googleSignInForDrive, db, handleFirestoreError, OperationType } from "../firebase";
 import { collection, query, orderBy, limit, onSnapshot } from "firebase/firestore";
-import { verifyTelegramBotConnection, sendTelegramTestMessage, sendTelegramReportTest, triggerTelegramManualSync } from "../utils/telegramService";
+import {
+  verifyTelegramBotConnection,
+  sendTelegramTestMessage,
+  sendTelegramReportTest,
+  triggerTelegramManualSync,
+  refreshTelegramCredentialsCache
+} from "../utils/telegramService";
+import ColumbaSyncPanel from "./ColumbaSyncPanel";
 
 const formatFirebaseErrorForUser = (err: any): { title: string; desc: string; solution: string } => {
   const errMsg = String(err?.message || err || "").toLowerCase();
@@ -79,17 +102,120 @@ export default function SettingsView() {
   const [wbCouriers, setWbCouriers] = useState(true);
   const [wbCustomers, setWbCustomers] = useState(true);
 
+  // Android / Mobile Server Connection Settings
+  const [mobileServerUrl, setMobileServerUrl] = useState(() => getManualApiBaseUrl());
+  const [activeServerUrl, setActiveServerUrl] = useState(() => getApiBaseUrl());
+  const [activeServerSource, setActiveServerSource] = useState<"manual" | "env" | "firestore" | "none">(() => getApiBaseUrlSource());
+  const [testingMobileServer, setTestingMobileServer] = useState(false);
+  const [mobileServerStatus, setMobileServerStatus] = useState<{ ok: boolean; msg: string } | null>(null);
+  const isNativeApp = Capacitor.isNativePlatform();
+
+  const refreshMobileServerInfo = () => {
+    setActiveServerUrl(getApiBaseUrl());
+    setActiveServerSource(getApiBaseUrlSource());
+  };
+
+  const handleSaveMobileServer = (e: React.FormEvent) => {
+    e.preventDefault();
+    const saved = setManualApiBaseUrl(mobileServerUrl);
+    setMobileServerUrl(saved);
+    refreshMobileServerInfo();
+    setMobileServerStatus({
+      ok: true,
+      msg: saved
+        ? `Server ünvanı yadda saxlanıldı: ${saved}`
+        : "Fərdi ünvan təmizləndi. Avtomatik kəşf rejiminə qayıdıldı."
+    });
+  };
+
+  const handleClearMobileServer = async () => {
+    clearManualApiBaseUrl();
+    setMobileServerUrl("");
+    await discoverBackendUrlFromFirestore();
+    refreshMobileServerInfo();
+    setMobileServerStatus({
+      ok: true,
+      msg: "Fərdi ünvan silindi. Firestore avtomatik URL yoxlanıldı."
+    });
+  };
+
+  const handleTestMobileServer = async () => {
+    setTestingMobileServer(true);
+    setMobileServerStatus(null);
+    try {
+      const targetUrl = apiUrl("/api/telegram/status");
+      const res = await fetch(targetUrl);
+      if (res.ok) {
+        setMobileServerStatus({
+          ok: true,
+          msg: `✓ Server əlçatandır (${targetUrl}).`
+        });
+      } else {
+        setMobileServerStatus({
+          ok: false,
+          msg: `Server HTTP ${res.status} qaytardı (${targetUrl}).`
+        });
+      }
+    } catch (err: any) {
+      setMobileServerStatus({
+        ok: false,
+        msg: `Serverə qoşulmaq mümkün olmadı: ${err?.message || String(err)}`
+      });
+    } finally {
+      setTestingMobileServer(false);
+    }
+  };
+
   // Telegram Bot Token and Chat ID integration
   const [telegramBotToken, setTelegramBotToken] = useState("");
   const [telegramChatId, setTelegramChatId] = useState("");
+  const [autoSendTelegram, setAutoSendTelegram] = useState(false);
+  const [showBotToken, setShowBotToken] = useState(false);
   const [isSavingTelegram, setIsSavingTelegram] = useState(false);
   const [telegramSaveMessage, setTelegramSaveMessage] = useState("");
+
+  // Local 4-digit App PIN Lock state
+  const [pinEnabled, setPinEnabled] = useState(() => isAppPinEnabled());
+  const [pinInput, setPinInput] = useState("");
+  const [pinConfirmInput, setPinConfirmInput] = useState("");
+  const [pinStatusMsg, setPinStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const handleSaveAppPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPinStatusMsg(null);
+    if (!/^\d{4}$/.test(pinInput)) {
+      setPinStatusMsg({ ok: false, text: "PIN kod yalnız 4 rəqəmdən ibarət olmalıdır." });
+      return;
+    }
+    if (pinInput !== pinConfirmInput) {
+      setPinStatusMsg({ ok: false, text: "Daxil edilən iki PIN kod uyğun gəlmir." });
+      return;
+    }
+    try {
+      await setAppPin(pinInput);
+      setPinEnabled(true);
+      setPinInput("");
+      setPinConfirmInput("");
+      setPinStatusMsg({ ok: true, text: "✓ 4 rəqəmli tətbiq kilidi aktivləşdirildi!" });
+    } catch (err: any) {
+      setPinStatusMsg({ ok: false, text: err?.message || "PIN kod yadda saxlanılmadı." });
+    }
+  };
+
+  const handleDisableAppPin = () => {
+    disableAppPin();
+    setPinEnabled(false);
+    setPinInput("");
+    setPinConfirmInput("");
+    setPinStatusMsg({ ok: true, text: "Tətbiq kilidi (PIN) deaktiv edildi." });
+  };
 
   // Sync state with settings
   useEffect(() => {
     if (settings) {
       setTelegramBotToken(settings.telegramBotToken || "");
       setTelegramChatId(settings.telegramChatId || "");
+      setAutoSendTelegram(Boolean(settings.autoSendTelegramOnNewOrder));
     }
   }, [settings]);
 
@@ -101,9 +227,11 @@ export default function SettingsView() {
       await saveSettings({
         ...settings,
         telegramBotToken: telegramBotToken.trim(),
-        telegramChatId: telegramChatId.trim()
+        telegramChatId: telegramChatId.trim(),
+        autoSendTelegramOnNewOrder: autoSendTelegram
       });
-      setTelegramSaveMessage("✓ Tənzimləmələr uğurla yadda saxlanıldı!");
+      await refreshTelegramCredentialsCache();
+      setTelegramSaveMessage("✓ Tənzimləmələr uğurla yadda saxlanıldı və keş yeniləndi!");
       setTimeout(() => setTelegramSaveMessage(""), 4000);
     } catch (err: any) {
       setTelegramSaveMessage(`❌ Xəta baş verdi: ${err.message || String(err)}`);
@@ -887,13 +1015,11 @@ export default function SettingsView() {
         : "Heç bir xəta yaxud uyğunsuzluq qeydə alınmadı. İdxal əməliyyatı tamamilə uğurludur!"
     ].join("\n");
 
-    const blob = new Blob([reportText], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `Ayvelin_İmport_Xəta_Hesabatı_${Date.now()}.txt`;
-    link.click();
-    URL.revokeObjectURL(url);
+    void exportTextFile(
+      reportText,
+      `Ayvelin_İmport_Xəta_Hesabatı_${Date.now()}.txt`,
+      "text/plain;charset=utf-8"
+    ).catch((err) => console.error("Report export error:", err));
   };
 
   // Wipe warning
@@ -916,6 +1042,9 @@ export default function SettingsView() {
 
   return (
     <div className="space-y-6">
+
+      {/* Columba.az Sifarişçi Paneli & Warehouse Stock Integration */}
+      <ColumbaSyncPanel />
 
       {/* Main Grid options */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -1217,7 +1346,7 @@ export default function SettingsView() {
                     <span className="text-xs font-bold text-slate-705 block">Sifarişlər Sənəd Önizləməsi (İlk 5 Sətir)</span>
                     <span className="text-[10px] font-mono text-slate-400 font-bold bg-slate-100 px-2 py-0.5 rounded-md">Cəmi: {validParsedData.parsedSales.length} sətir</span>
                   </div>
-                  <div className="overflow-x-auto border border-slate-150 rounded-xl">
+                  <div className="overflow-x-auto border border-slate-200 rounded-xl">
                     <table className="w-full text-left border-collapse text-[10px] font-sans">
                       <thead>
                         <tr className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
@@ -1321,7 +1450,7 @@ export default function SettingsView() {
               </div>
               
               <div className="bg-white p-3.5 rounded-xl border border-emerald-100/50 space-y-2 text-xs text-slate-650">
-                <p className="font-bold text-slate-800 border-b border-slate-150 pb-1.5 mb-1 text-xs text-center">İdxal Hesabatı Xülasəsi</p>
+                <p className="font-bold text-slate-800 border-b border-slate-200 pb-1.5 mb-1 text-xs text-center">İdxal Hesabatı Xülasəsi</p>
                 <div className="grid grid-cols-2 gap-2 text-[10px]">
                   <div>✓ Sifariş: <b>{importFeedback.importedSalesCount} sətir</b></div>
                   <div>✓ Xərc: <b>{importFeedback.importedExpensesCount} sətir</b></div>
@@ -1679,6 +1808,185 @@ export default function SettingsView() {
         )}
       </div>
 
+      {/* 5.0 ANDROID / MOBILE SERVER CONNECTION */}
+      <div id="settings_mobile_server" className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <div className="p-2 bg-indigo-50 text-indigo-700 rounded-xl">
+              <Smartphone className="w-5 h-5 text-indigo-600" />
+            </div>
+            <div>
+              <h4 className="font-bold text-slate-800 text-sm">Android / Mobil Server Bağlantısı</h4>
+              <p className="text-[10px] text-slate-400">
+                AI analitika, canlı səsli köməkçi və Telegram API sorğuları üçün uzaq server ünvanı
+              </p>
+            </div>
+          </div>
+          <span className={`self-start sm:self-auto text-[10px] font-semibold px-2.5 py-1 rounded-full ${isNativeApp ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>
+            {isNativeApp ? "Android Tətbiqi" : "Veb Brauzer"}
+          </span>
+        </div>
+
+        <div className="bg-slate-50 p-3 rounded-2xl border border-slate-100 text-[11px] text-slate-600 space-y-1">
+          <p>
+            <b>Aktiv server ünvanı:</b>{" "}
+            <span className="font-mono break-all">
+              {activeServerUrl || (isNativeApp ? "Təyin edilməyib" : "Cari domen (relativ /api)")}
+            </span>
+          </p>
+          <p className="text-[10px] text-slate-500">
+            Mənbə:{" "}
+            {activeServerSource === "manual"
+              ? "Əl ilə daxil edilib"
+              : activeServerSource === "env"
+              ? "Build konfiqurasiyası (VITE_API_BASE_URL)"
+              : activeServerSource === "firestore"
+              ? "Firestore avtomatik kəşf (settings/telegram_polling.appUrl)"
+              : "Standart (veb host)"}
+          </p>
+        </div>
+
+        <form onSubmit={handleSaveMobileServer} className="space-y-3 text-xs">
+          <div className="space-y-1">
+            <label className="text-[10px] font-bold text-slate-500 uppercase">
+              Fərdi Server Ünvanı (İstəyə bağlı)
+            </label>
+            <input
+              type="text"
+              placeholder="Məs: https://ayvelin-server.run.app"
+              value={mobileServerUrl}
+              onChange={(e) => setMobileServerUrl(e.target.value)}
+              className="w-full bg-slate-50 border border-slate-200 px-3.5 py-2.5 rounded-xl outline-none focus:border-indigo-500 focus:bg-white transition-all text-slate-800 font-mono text-xs"
+            />
+            <p className="text-[10px] text-slate-400">
+              Boş saxladıqda sistem Firestore-dakı canlı server ünvanını avtomatik istifadə edir. Əsas biznes məlumatları (satışlar, müştərilər, məhsullar, xərclər) birbaşa Firestore-dan işləyir.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="submit"
+              className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 transition-all"
+            >
+              <Check className="w-3.5 h-3.5" />
+              Yadda Saxla
+            </button>
+            <button
+              type="button"
+              onClick={handleTestMobileServer}
+              disabled={testingMobileServer}
+              className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold rounded-xl text-xs flex items-center gap-1.5 transition-all disabled:opacity-50"
+            >
+              {testingMobileServer ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <CheckCircle2 className="w-3.5 h-3.5" />
+              )}
+              Bağlantını Yoxla
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleClearMobileServer()}
+              className="px-4 py-2.5 bg-slate-50 hover:bg-slate-100 text-slate-600 font-semibold rounded-xl text-xs transition-all"
+            >
+              Sıfırla (Avtomatik)
+            </button>
+          </div>
+
+          {mobileServerStatus && (
+            <p className={`text-[11px] font-semibold ${mobileServerStatus.ok ? "text-emerald-600" : "text-rose-600"}`}>
+              {mobileServerStatus.msg}
+            </p>
+          )}
+        </form>
+      </div>
+
+      {/* 4C. APP PIN LOCK SECURITY */}
+      <div id="settings_app_pin_lock" className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <div className="p-2 bg-indigo-50 text-indigo-700 rounded-xl">
+              <Lock className="w-5 h-5 text-indigo-600" />
+            </div>
+            <div>
+              <h4 className="font-bold text-slate-800 text-sm">Tətbiq Kilidi (4 Rəqəmli PIN Mühafizəsi)</h4>
+              <p className="text-[10px] text-slate-400">Telefon və planşetdə tətbiqi 4 rəqəmli şifrə ilə qoruyun (arxa planda 1 dəq sonra avtomatik kilidlənir)</p>
+            </div>
+          </div>
+          <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${pinEnabled ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "bg-slate-100 text-slate-500"}`}>
+            {pinEnabled ? "Aktivdir" : "Deaktiv"}
+          </span>
+        </div>
+
+        <form onSubmit={handleSaveAppPin} className="space-y-3 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label className="text-[10px] font-bold text-slate-500 uppercase">
+                {pinEnabled ? "Yeni 4 Rəqəmli PIN" : "4 Rəqəmli PIN Kod"}
+              </label>
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                placeholder="••••"
+                value={pinInput}
+                onChange={(e) => setPinInput(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                className="w-full bg-slate-50 border border-slate-200 px-3.5 py-2.5 rounded-xl outline-none font-mono tracking-[0.4em] text-center text-sm"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-[10px] font-bold text-slate-500 uppercase">PIN Kodu Təkrarla</label>
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                placeholder="••••"
+                value={pinConfirmInput}
+                onChange={(e) => setPinConfirmInput(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                className="w-full bg-slate-50 border border-slate-200 px-3.5 py-2.5 rounded-xl outline-none font-mono tracking-[0.4em] text-center text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div>
+              {pinStatusMsg && (
+                <span className={`text-xs font-semibold ${pinStatusMsg.ok ? "text-emerald-600" : "text-rose-600"}`}>
+                  {pinStatusMsg.text}
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {pinEnabled && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => window.dispatchEvent(new Event("ayvelin-lock-now"))}
+                    className="px-3.5 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl text-xs"
+                  >
+                    İndi Kilidlə
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDisableAppPin}
+                    className="px-3.5 py-2 bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold rounded-xl text-xs border border-rose-200"
+                  >
+                    Kilidi Ləğv Et
+                  </button>
+                </>
+              )}
+              <button
+                type="submit"
+                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs flex items-center gap-1.5"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                {pinEnabled ? "PIN Kodu Yenilə" : "PIN Kilidi Aktivləşdir"}
+              </button>
+            </div>
+          </div>
+        </form>
+      </div>
+
       {/* 5A. TELEGRAM BOT CREDENTIALS */}
       <div id="settings_telegram_credentials" className="bg-white p-5 rounded-3xl border border-slate-100 shadow-sm space-y-4">
         <div className="flex items-center gap-2">
@@ -1687,7 +1995,7 @@ export default function SettingsView() {
           </div>
           <div>
             <h4 className="font-bold text-slate-800 text-sm">Telegram Bot Kanalları & API Tənzimləmələri</h4>
-            <p className="text-[10px] text-slate-400">Telegram hesabatı və status bildirişləri üçün öz botunuzu konfiqurasiya edin</p>
+            <p className="text-[10px] text-slate-400">Telegram hesabatı və status bildirişləri üçün öz botunuzu konfiqurasiya edin (Android-də birbaşa işləyir)</p>
           </div>
         </div>
 
@@ -1699,13 +2007,23 @@ export default function SettingsView() {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="space-y-1">
               <label className="text-[10px] font-bold text-slate-500 uppercase">Telegram Bot Token (API Token)</label>
-              <input 
-                type="text"
-                placeholder="Məs: 8774875697:AAEfnXAQqUWgY1fGqV..."
-                value={telegramBotToken}
-                onChange={(e) => setTelegramBotToken(e.target.value)}
-                className="w-full bg-slate-50 border border-slate-200 px-3.5 py-2.5 rounded-xl outline-none focus:border-indigo-500 focus:bg-white transition-all text-slate-800 font-mono text-xs shadow-inner"
-              />
+              <div className="relative flex items-center">
+                <input 
+                  type={showBotToken ? "text" : "password"}
+                  placeholder="Məs: 8774875697:AAEfnXAQqUWgY1fGqV..."
+                  value={telegramBotToken}
+                  onChange={(e) => setTelegramBotToken(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-200 px-3.5 pr-10 py-2.5 rounded-xl outline-none focus:border-indigo-500 focus:bg-white transition-all text-slate-800 font-mono text-xs shadow-inner"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowBotToken((v) => !v)}
+                  className="absolute right-2.5 p-1 text-slate-400 hover:text-slate-700"
+                  title={showBotToken ? "Tokeni gizlət" : "Tokeni göstər"}
+                >
+                  {showBotToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
 
             <div className="space-y-1">
@@ -1719,6 +2037,19 @@ export default function SettingsView() {
               />
             </div>
           </div>
+
+          <label className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-slate-50 border border-slate-100 cursor-pointer">
+            <div>
+              <div className="text-xs font-bold text-slate-800">Yeni sifariş yaradılanda Telegram-a avtomatik göndər</div>
+              <div className="text-[10px] text-slate-500">Aktiv olduqda telefon/planşetdə yeni sifariş əlavə edən kimi avtomatik qrupa bildiriş göndərilir.</div>
+            </div>
+            <input
+              type="checkbox"
+              checked={autoSendTelegram}
+              onChange={(e) => setAutoSendTelegram(e.target.checked)}
+              className="w-4 h-4 accent-indigo-600 rounded shrink-0"
+            />
+          </label>
 
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-1">
             <span className="text-[10px] text-amber-600 font-medium">
@@ -1801,7 +2132,7 @@ export default function SettingsView() {
            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2">
              {syncResult && (
                <div className={`p-4 rounded-2xl border text-xs leading-relaxed space-y-1.5 ${
-                 syncResult.success ? "bg-emerald-50/50 border-emerald-150 text-emerald-800" : "bg-rose-50/50 border-rose-150 text-rose-800"
+                 syncResult.success ? "bg-emerald-50/50 border-emerald-200 text-emerald-800" : "bg-rose-50/50 border-rose-200 text-rose-800"
                }`}>
                  <div className="flex items-center gap-2 font-bold">
                    {syncResult.success ? (
@@ -1830,7 +2161,7 @@ export default function SettingsView() {
              )}
             {connectionResult && (
               <div className={`p-4 rounded-2xl border text-xs leading-relaxed space-y-1.5 ${
-                connectionResult.success ? "bg-emerald-50/50 border-emerald-150 text-emerald-800" : "bg-rose-50/50 border-rose-150 text-rose-800"
+                connectionResult.success ? "bg-emerald-50/50 border-emerald-200 text-emerald-800" : "bg-rose-50/50 border-rose-200 text-rose-800"
               }`}>
                 <div className="flex items-center gap-2 font-bold">
                   {connectionResult.success ? (
@@ -1857,7 +2188,7 @@ export default function SettingsView() {
 
             {testResult && (
               <div className={`p-4 rounded-2xl border text-xs leading-relaxed space-y-1.5 ${
-                testResult.success ? "bg-emerald-50/50 border-emerald-150 text-emerald-800" : "bg-rose-50/50 border-rose-150 text-rose-800"
+                testResult.success ? "bg-emerald-50/50 border-emerald-200 text-emerald-800" : "bg-rose-50/50 border-rose-200 text-rose-800"
               }`}>
                 <div className="flex items-center gap-2 font-bold">
                   {testResult.success ? (
@@ -1884,7 +2215,7 @@ export default function SettingsView() {
 
             {reportTestResult && (
               <div className={`p-4 rounded-2xl border text-xs leading-relaxed space-y-1.5 ${
-                reportTestResult.success ? "bg-emerald-50/50 border-emerald-150 text-emerald-800" : "bg-rose-50/50 border-rose-150 text-rose-800"
+                reportTestResult.success ? "bg-emerald-50/50 border-emerald-200 text-emerald-800" : "bg-rose-50/50 border-rose-200 text-rose-800"
               }`}>
                 <div className="flex items-center gap-2 font-bold">
                   {reportTestResult.success ? (
@@ -1940,14 +2271,16 @@ export default function SettingsView() {
                         <span className={`px-2 py-0.5 inline-block text-[10px] font-bold uppercase rounded-lg ${
                           log.status === "success" 
                             ? "bg-emerald-50 text-emerald-700 border border-emerald-200/50" 
+                            : log.status === "info"
+                            ? "bg-sky-50 text-sky-700 border border-sky-200/50"
                             : "bg-rose-50 text-rose-700 border border-rose-200/50"
                         }`}>
-                          {log.status === "success" ? "✓ Uğurlu" : "⚠️ Xətalı"}
+                          {log.status === "success" ? "✓ Uğurlu" : log.status === "info" ? "ℹ Məlumat" : "⚠️ Xətalı"}
                         </span>
                       </td>
                       <td className="p-3 whitespace-nowrap font-mono text-slate-700 bg-slate-50/40">{log.orderNumber || "TEST"}</td>
                       <td className="p-3 leading-relaxed max-w-xs break-words font-sans">
-                        <p className={log.status === "success" ? "text-slate-600" : "text-rose-600 font-medium"}>
+                        <p className={log.status === "error" ? "text-rose-600 font-medium" : "text-slate-600"}>
                           {log.details}
                         </p>
                         {log.error && (

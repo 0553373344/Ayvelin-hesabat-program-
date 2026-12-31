@@ -13,7 +13,8 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { useData } from "../context/DataContext";
-import { auth, googleProvider, signInWithPopup, signOut } from "../firebase";
+import { signInWithGoogleAccount, signOutAccount } from "../firebase";
+import { isAppPinEnabled } from "../utils/appLock";
 
 interface ProfileMenuProps {
   onNavigate?: (tabId: string) => void;
@@ -34,10 +35,10 @@ export default function ProfileMenu({ onNavigate }: ProfileMenuProps) {
     return currentUser.email ? currentUser.email[0].toUpperCase() : "U";
   };
 
-  // Google Login popup
+  // Google Login (native on Android, popup on web)
   const handleSignIn = async () => {
     try {
-      const result = await signInWithPopup(auth, googleProvider);
+      const result = await signInWithGoogleAccount();
       if (result.user) {
         addToast({
           type: "success",
@@ -50,7 +51,7 @@ export default function ProfileMenu({ onNavigate }: ProfileMenuProps) {
         addToast({
           type: "warning",
           title: "Giriş Xətası",
-          content: "Sistemə daxil olmaq mümkün olmadı. Yenidən cəhd edin."
+          content: error?.message || "Sistemə daxil olmaq mümkün olmadı. Yenidən cəhd edin."
         });
       }
     }
@@ -60,7 +61,7 @@ export default function ProfileMenu({ onNavigate }: ProfileMenuProps) {
   const handleSignOut = async () => {
     try {
       const email = currentUser?.email || "İstifadəçi";
-      await signOut(auth);
+      await signOutAccount();
       setIsOpen(false);
       addToast({
         type: "info",
@@ -104,27 +105,27 @@ export default function ProfileMenu({ onNavigate }: ProfileMenuProps) {
       <button
         id="profile_sign_in_btn"
         onClick={handleSignIn}
-        className="flex items-center gap-2 px-4 py-2 text-xs font-bold text-white bg-[#1e3a5f] hover:bg-[#152943] transition-all rounded-xl border border-[#1e3a5f]/20 shadow-md select-none"
+        className="flex items-center gap-1.5 px-3 sm:px-4 h-10 text-xs font-bold text-white bg-[#1e3a5f] hover:bg-[#152943] dark:bg-lime dark:text-ink dark:hover:bg-lime-soft transition-all rounded-full sm:rounded-xl border border-[#1e3a5f]/20 shadow-md select-none whitespace-nowrap shrink-0"
       >
-        <UserIcon className="w-3.5 h-3.5" />
-        <span>Giriş Et</span>
+        <UserIcon className="w-3.5 h-3.5 shrink-0" />
+        <span className="hidden xs:inline sm:inline">Giriş Et</span>
       </button>
     );
   }
 
   return (
-    <div className="relative select-none" id="profile_menu_container">
+    <div className="relative select-none shrink-0" id="profile_menu_container">
       {/* Target Button */}
       <button
         id="profile_menu_trigger"
         onClick={() => setIsOpen(!isOpen)}
-        className="flex items-center gap-2.5 p-1.5 pl-3 rounded-xl bg-white/50 hover:bg-white/70 active:bg-white/80 border border-white/30 transition-all cursor-pointer shadow-xs focus:outline-none"
+        className="flex items-center gap-2 p-1.5 sm:pl-3 rounded-xl bg-white/80 dark:bg-[#17191b] hover:bg-white dark:hover:bg-[#1f2225] border border-white/30 dark:border-[#2a2d31] transition-all cursor-pointer shadow-xs focus:outline-none"
       >
-        <div className="flex flex-col text-left hidden sm:flex">
-          <span className="text-[11px] font-extrabold text-slate-805 leading-none">
+        <div className="flex-col text-left hidden lg:flex">
+          <span className="text-[11px] font-extrabold text-slate-800 dark:text-slate-100 leading-none">
             {currentUser.displayName || (currentUser.isAnonymous ? "Qonaq İdarəçi" : "İstifadəçi")}
           </span>
-          <span className="text-[9px] text-slate-500 font-medium font-mono leading-none mt-0.5">
+          <span className="text-[9px] text-slate-500 dark:text-slate-400 font-medium font-mono leading-none mt-0.5">
             {currentUser.isAnonymous ? "Online Baza" : getUserRole()}
           </span>
         </div>
@@ -140,13 +141,13 @@ export default function ProfileMenu({ onNavigate }: ProfileMenuProps) {
         ) : (
           <div 
             id="profile_avatar_fallback"
-            className="w-8 h-8 rounded-lg bg-gradient-to-tr from-[#1e3a5f] to-indigo-650 flex items-center justify-center font-bold text-[11px] text-white shadow-sm"
+            className="w-8 h-8 rounded-lg bg-gradient-to-tr from-[#1e3a5f] to-indigo-600 flex items-center justify-center font-bold text-[11px] text-white shadow-sm"
           >
             {getInitials()}
           </div>
         )}
 
-        <ChevronDown className={`w-3.5 h-3.5 text-slate-500 transition-transform duration-200 ${isOpen ? "rotate-180" : ""}`} />
+        <ChevronDown className={`w-3.5 h-3.5 text-slate-500 dark:text-slate-400 transition-transform duration-200 ${isOpen ? "rotate-180" : ""}`} />
       </button>
 
       {/* Invisible Overlay for click-outside closure */}
@@ -167,32 +168,32 @@ export default function ProfileMenu({ onNavigate }: ProfileMenuProps) {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 10, scale: 0.95 }}
             transition={{ duration: 0.15, ease: "easeOut" }}
-            className="absolute right-0 mt-2 w-72 bg-white/95 rounded-2xl shadow-2xl border border-slate-100/80 p-4 z-50 overflow-hidden font-sans"
+            className="absolute right-0 mt-2 w-72 max-w-[calc(100vw-1.5rem)] bg-white/95 dark:bg-[#17191b] rounded-2xl shadow-2xl border border-slate-100/80 dark:border-[#2a2d31] p-4 z-50 overflow-hidden font-sans"
           >
             {/* Header / Info Section */}
-            <div className="flex items-center gap-3.5 pb-4 border-b border-slate-100" id="profile_dropdown_user_header">
+            <div className="flex items-center gap-3.5 pb-4 border-b border-slate-100 dark:border-[#2a2d31]" id="profile_dropdown_user_header">
               {currentUser.photoURL ? (
                 <img
                   src={currentUser.photoURL}
                   alt="Avatar"
                   referrerPolicy="no-referrer"
-                  className="w-12 h-12 rounded-xl object-cover shadow-md ring-2 ring-white"
+                  className="w-12 h-12 rounded-xl object-cover shadow-md ring-2 ring-white dark:ring-[#2a2d31]"
                 />
               ) : (
-                <div className="w-12 h-12 rounded-xl bg-gradient-to-tr from-[#1e3a5f] to-indigo-650 flex items-center justify-center font-black text-sm text-white shadow-md">
+                <div className="w-12 h-12 rounded-xl bg-gradient-to-tr from-[#1e3a5f] to-indigo-600 flex items-center justify-center font-black text-sm text-white shadow-md">
                   {getInitials()}
                 </div>
               )}
 
               <div className="flex-1 min-w-0">
-                <h4 className="text-xs font-bold text-slate-900 truncate">
+                <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
                   {currentUser.displayName || (currentUser.isAnonymous ? "Qonaq İdarəçi" : "İstifadəçi")}
                 </h4>
-                <p className="text-[10px] text-slate-500 font-medium flex items-center gap-1 mt-0.5 truncate">
+                <p className="text-[10px] text-slate-500 dark:text-slate-400 font-medium flex items-center gap-1 mt-0.5 truncate">
                   <Mail className="w-3 h-3 text-slate-400 shrink-0" />
                   <span className="truncate">{currentUser.email || (currentUser.isAnonymous ? "Anonim Sessiya (Online)" : "E-poçt yoxdur")}</span>
                 </p>
-                <span className="inline-flex items-center gap-1 mt-1.5 px-2 py-0.5 rounded-full text-[8.5px] font-bold bg-[#1e3a5f]/10 text-[#1e3a5f] border border-[#1e3a5f]/5">
+                <span className="inline-flex items-center gap-1 mt-1.5 px-2 py-0.5 rounded-full text-[8.5px] font-bold bg-[#1e3a5f]/10 dark:bg-lime/15 text-[#1e3a5f] dark:text-lime border border-[#1e3a5f]/5 dark:border-lime/20">
                   <Shield className="w-2.5 h-2.5" />
                   {currentUser.isAnonymous ? "Qonaq Rejim" : getUserRole()}
                 </span>
@@ -267,7 +268,7 @@ export default function ProfileMenu({ onNavigate }: ProfileMenuProps) {
                       onNavigate("settings");
                       setIsOpen(false);
                     }}
-                    className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs text-slate-700 hover:text-[#1e3a5f] hover:bg-slate-50 transition-colors text-left"
+                    className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs text-slate-700 dark:text-slate-200 hover:text-[#1e3a5f] dark:hover:text-lime hover:bg-slate-50 dark:hover:bg-[#1f2225] transition-colors text-left"
                   >
                     <Shield className="w-3.5 h-3.5 text-slate-400" />
                     <span className="font-semibold">İstifadəçi Səlahiyyətləri</span>
@@ -275,11 +276,24 @@ export default function ProfileMenu({ onNavigate }: ProfileMenuProps) {
                 </>
               )}
 
+              {isAppPinEnabled() && (
+                <button
+                  onClick={() => {
+                    setIsOpen(false);
+                    window.dispatchEvent(new Event("ayvelin-lock-now"));
+                  }}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs text-slate-700 dark:text-slate-200 hover:text-[#1e3a5f] dark:hover:text-lime hover:bg-slate-50 dark:hover:bg-[#1f2225] transition-colors text-left"
+                >
+                  <Lock className="w-3.5 h-3.5 text-slate-400" />
+                  <span className="font-semibold">Tətbiqi Kilidlə</span>
+                </button>
+              )}
+
               <a
                 href="https://google.com"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs text-slate-700 hover:text-[#1e3a5f] hover:bg-slate-50 transition-colors text-left"
+                className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs text-slate-700 dark:text-slate-200 hover:text-[#1e3a5f] dark:hover:text-lime hover:bg-slate-50 dark:hover:bg-[#1f2225] transition-colors text-left"
               >
                 <HelpCircle className="w-3.5 h-3.5 text-slate-400" />
                 <span className="font-semibold">Dəstək və Kömək</span>
@@ -287,11 +301,11 @@ export default function ProfileMenu({ onNavigate }: ProfileMenuProps) {
             </div>
 
             {/* Sign out section */}
-            <div className="pt-2 border-t border-slate-100" id="profile_dropdown_logout_sec">
+            <div className="pt-2 border-t border-slate-100 dark:border-[#2a2d31]" id="profile_dropdown_logout_sec">
               <button
                 id="profile_sign_out_btn"
                 onClick={handleSignOut}
-                className="w-full flex items-center justify-center gap-2 px-3 py-2.5 bg-red-50 hover:bg-red-100 active:bg-red-150 text-red-650 hover:text-red-750 font-bold text-xs rounded-xl transition-all shadow-xs border border-red-100"
+                className="w-full flex items-center justify-center gap-2 px-3 py-2.5 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-950/70 text-rose-600 dark:text-rose-400 hover:text-rose-700 font-bold text-xs rounded-xl transition-all shadow-xs border border-rose-200/70 dark:border-rose-900/50"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span>Hesabdan Çıx</span>

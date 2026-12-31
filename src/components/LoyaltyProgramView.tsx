@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from "react";
 import { useData } from "../context/DataContext";
 import { motion, AnimatePresence } from "motion/react";
+import { exportWorkbookFile } from "../utils/nativeExport";
 import { 
   Gift, 
   Search, 
@@ -402,7 +403,7 @@ export default function LoyaltyProgramView() {
     const worksheet = XLSX.utils.json_to_sheet(dataToExport);
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, "Loyallıq Proqramı");
-    XLSX.writeFile(workbook, "loyalli_musteriler_list.xlsx");
+    await exportWorkbookFile(XLSX, workbook, "loyalli_musteriler_list.xlsx");
     addToast({ type: "success", title: "Uğurlu", content: "Müştəri siyahısı Excel formatında ixrac olundu." });
   };
 

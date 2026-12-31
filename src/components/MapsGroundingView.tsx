@@ -15,6 +15,7 @@ import {
   MapPinned
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
+import { apiUrl, isNativeWithoutBackend } from "../utils/apiConfig";
 
 export default function MapsGroundingView() {
   const [prompt, setPrompt] = useState("");
@@ -80,7 +81,7 @@ export default function MapsGroundingView() {
     const coords = userLocation || cityCoordinates[city] || cityCoordinates["Bakı"];
 
     try {
-      const res = await fetch("/api/gemini/maps-grounding", {
+      const res = await fetch(apiUrl("/api/gemini/maps-grounding"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -99,7 +100,11 @@ export default function MapsGroundingView() {
       }
     } catch (err) {
       console.error("[MapsGroundingView] Search error:", err);
-      setResultText("Serverlə əlaqə saxlanarkən xəta yarandı.");
+      if (isNativeWithoutBackend()) {
+        setResultText("Xəritə AI xidməti üçün server ünvanı təyin edilməyib. 'Səlahiyyətli İdarəetmə' bölməsindən server URL-ni daxil edin.");
+      } else {
+        setResultText("Serverlə əlaqə saxlanarkən xəta yarandı.");
+      }
     } finally {
       setLoading(false);
     }
@@ -152,7 +157,7 @@ export default function MapsGroundingView() {
       </div>
 
       {/* City Selector & Search Bar */}
-      <div className="bg-white border border-slate-150 p-5 rounded-3xl shadow-xs space-y-4">
+      <div className="bg-white border border-slate-200 p-5 rounded-3xl shadow-xs space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
           <div className="flex items-center gap-2 text-slate-700 font-bold text-xs">
             <Compass className="w-4 h-4 text-emerald-600" />
@@ -240,7 +245,7 @@ export default function MapsGroundingView() {
       {/* Search Output Section */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
         {/* Main Text Answer */}
-        <div className="lg:col-span-2 bg-white border border-slate-150 rounded-3xl p-6 shadow-xs space-y-4 min-h-[300px]">
+        <div className="lg:col-span-2 bg-white border border-slate-200 rounded-3xl p-6 shadow-xs space-y-4 min-h-[300px]">
           <div className="flex items-center justify-between border-b border-slate-100 pb-3">
             <div className="flex items-center gap-2">
               <Sparkles className="w-5 h-5 text-emerald-600" />
@@ -272,7 +277,7 @@ export default function MapsGroundingView() {
 
         {/* Google Maps Grounding Place Cards */}
         <div className="lg:col-span-1 space-y-4">
-          <div className="bg-white border border-slate-150 rounded-3xl p-5 shadow-xs space-y-4">
+          <div className="bg-white border border-slate-200 rounded-3xl p-5 shadow-xs space-y-4">
             <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
               <MapPin className="w-4 h-4 text-emerald-600" />
               <h3 className="text-xs font-bold text-slate-900 uppercase tracking-wide">
@@ -293,7 +298,7 @@ export default function MapsGroundingView() {
                       key={i}
                       initial={{ opacity: 0, y: 5 }}
                       animate={{ opacity: 1, y: 0 }}
-                      className="p-4 bg-emerald-50/40 border border-emerald-150 rounded-2xl space-y-2 hover:bg-emerald-50 transition-all"
+                      className="p-4 bg-emerald-50/40 border border-emerald-200 rounded-2xl space-y-2 hover:bg-emerald-50 transition-all"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <h4 className="text-xs font-bold text-slate-900 flex items-center gap-1.5">

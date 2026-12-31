@@ -297,7 +297,7 @@ export default function BiChatAgent({ sales, products, customers, expenses }: Bi
         <p>Sualınızı böyük zəka ilə analiz etdim. Şirkətin anlıq fəaliyyət parametrləri əsasında gəldiyim **AI Korporativ Sinopsis rəyi**:</p>
         <p>Ümumi dövriyyəniz cari dövrdə **${formatCurrency(currentMetrics.revenue)}** təşkil edir, xalis mənfəət marjanız isə **${currentMetrics.profitMargin.toFixed(1)}%** səviyyəsində stabil qalmışdır.</p>
         <p class="text-[11px] text-slate-550">Hazırda əsas optimallaşdırma diqqəti **logistika ləğvlərinin (orta: ${currentMetrics.cancellationRate.toFixed(1)}%)** azaldılmasına və **VIP kontingentin (~${segmentedList.filter((c) => c.segment === "VIP").length} nəfər)** qorunmasına yönəlməlidir.</p>
-        <p class="text-[11px] text-slate-450 italic">Daha spesifik bir mövzu (reklamlar, ən çox satılan məhsullar, riskli müştərilər, aylıq risklər) haqqında soruşmaq üçün hazır suallardan istifadə edə bilərsiniz.</p>
+        <p class="text-[11px] text-slate-400 italic">Daha spesifik bir mövzu (reklamlar, ən çox satılan məhsullar, riskli müştərilər, aylıq risklər) haqqında soruşmaq üçün hazır suallardan istifadə edə bilərsiniz.</p>
       </div>
     `;
   };
@@ -334,14 +334,14 @@ export default function BiChatAgent({ sales, products, customers, expenses }: Bi
       {/* Console Header */}
       <div className="p-4 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
         <div className="flex items-center space-x-2.5">
-          <div className="bg-indigo-600 rounded-xl p-1.5 text-white flex items-center justify-center shadow-lg shadow-indigo-650/40">
+          <div className="bg-indigo-600 rounded-xl p-1.5 text-white flex items-center justify-center shadow-lg shadow-indigo-600/40">
             <Sparkles className="w-4 h-4" />
           </div>
           <div>
             <h3 className="text-sm font-bold tracking-tight text-white flex items-center">
               AI Analitik Agent <span className="ml-1.5 bg-emerald-500 text-slate-950 text-[8px] font-black uppercase px-1.5 py-0.2 rounded-md">AKTIV</span>
             </h3>
-            <p className="text-[9px] text-slate-450 font-mono">Bütün məlumat bazasına real-vaxt səsli və yazılı çıxış</p>
+            <p className="text-[9px] text-slate-400 font-mono">Bütün məlumat bazasına real-vaxt səsli və yazılı çıxış</p>
           </div>
         </div>
 

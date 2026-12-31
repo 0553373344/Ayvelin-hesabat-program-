@@ -141,10 +141,10 @@ export default function BiForecastingRoom({ sales }: BiForecastingRoomProps) {
         </div>
  
         {/* Aggregate predictions boxes */}
-        <div className="p-4 bg-slate-50/50 rounded-xl border border-slate-150 space-y-2">
+        <div className="p-4 bg-slate-50/50 rounded-xl border border-slate-200 space-y-2">
           <span className="text-[9px] font-bold text-slate-500 uppercase tracking-widest block">Ümumi Gözlənilən Proqnoz Gəlir</span>
           <p className="text-xl font-mono font-black text-indigo-750">{formatCurrency(predictionsSummary.total)}</p>
-          <div className="flex justify-between text-[10px] text-slate-450 pt-1 border-t border-slate-200">
+          <div className="flex justify-between text-[10px] text-slate-400 pt-1 border-t border-slate-200">
             <span>Günlük orta: {formatCurrency(predictionsSummary.average)}</span>
             <span>Uzanma: {predictionsSummary.count} gün</span>
           </div>

@@ -167,22 +167,23 @@ export default function GlobalSearchBar() {
           }}
           onFocus={() => setIsOpen(true)}
           placeholder="Sifariş, müştəri və ya məhsul axtar..."
-          className="w-full bg-white/70 hover:bg-white focus:bg-white border border-[#D4DAE4] focus:border-[#1A1F2E] rounded-xl pl-10 pr-12 py-1.5 text-xs font-medium text-[#1A1F2E] placeholder:text-[#8B95A8] outline-none transition-all shadow-xs"
+          className="w-full bg-white/70 dark:bg-[#17191b] hover:bg-white dark:hover:bg-[#1f2225] focus:bg-white dark:focus:bg-[#17191b] border border-[#D4DAE4] dark:border-[#2a2d31] focus:border-[#1A1F2E] dark:focus:border-lime rounded-xl pl-10 pr-10 py-1.5 text-xs font-medium text-[#1A1F2E] dark:text-slate-100 placeholder:text-[#8B95A8] outline-none transition-all shadow-xs"
         />
-        <div className="absolute right-3.5 flex items-center gap-1.5 pointer-events-none">
+        <div className="absolute right-3 flex items-center gap-1.5 pointer-events-none">
           {query ? (
             <button
+              type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 setQuery("");
                 inputRef.current?.focus();
               }}
-              className="pointer-events-auto p-0.5 text-slate-400 hover:text-[#1A1F2E] transition-colors"
+              className="pointer-events-auto p-0.5 text-slate-400 hover:text-[#1A1F2E] dark:hover:text-white transition-colors"
             >
               <X className="w-3.5 h-3.5" />
             </button>
           ) : (
-            <kbd className="hidden sm:inline-flex items-center gap-0.5 px-1.5 py-0.5 bg-slate-100/80 border border-slate-200 rounded-md font-sans text-[9px] font-semibold text-slate-400">
+            <kbd className="hidden md:inline-flex items-center gap-0.5 px-1.5 py-0.5 bg-slate-100/80 dark:bg-[#25282c] border border-slate-200 dark:border-[#2a2d31] rounded-md font-sans text-[9px] font-semibold text-slate-400">
               <span className="text-[10px]">⌘</span>K
             </kbd>
           )}
@@ -197,17 +198,17 @@ export default function GlobalSearchBar() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 10, scale: 0.98 }}
             transition={{ duration: 0.15, ease: "easeOut" }}
-            className="absolute top-11 left-0 w-full mt-1 bg-white border border-[#D4DAE4] rounded-2xl shadow-xl max-h-[80vh] flex flex-col overflow-hidden"
+            className="absolute top-11 left-0 w-full mt-1 bg-white dark:bg-[#17191b] border border-[#D4DAE4] dark:border-[#2a2d31] rounded-2xl shadow-xl max-h-[80vh] flex flex-col overflow-hidden"
           >
-            <div className="overflow-y-auto divide-y divide-slate-100 max-h-[60vh] md:max-h-[500px]">
+            <div className="overflow-y-auto divide-y divide-slate-100 dark:divide-[#2a2d31] max-h-[60vh] md:max-h-[500px]">
               
               {/* No results prompt */}
               {!hasAnyResults && (
                 <div className="p-8 text-center text-slate-500 flex flex-col items-center justify-center gap-2">
-                  <div className="p-2.5 bg-slate-50 rounded-full border border-slate-150">
+                  <div className="p-2.5 bg-slate-50 dark:bg-[#1f2225] rounded-full border border-slate-200 dark:border-[#2a2d31]">
                     <Search className="w-5 h-5 text-slate-400" />
                   </div>
-                  <h5 className="font-bold text-xs text-slate-700">Heç bir nəticə tapılmadı</h5>
+                  <h5 className="font-bold text-xs text-slate-700 dark:text-slate-200">Heç bir nəticə tapılmadı</h5>
                   <p className="text-[10px] text-slate-400 max-w-[200px] leading-relaxed">
                     Sifariş nömrəsi, SKU, telefon nömrəsi və ya adları daxil edərək yenidən yoxlayın.
                   </p>
@@ -237,7 +238,7 @@ export default function GlobalSearchBar() {
                               {sale.customerName}
                             </span>
                           </div>
-                          <div className="flex items-center gap-2 text-[10px] text-slate-450 truncate">
+                          <div className="flex items-center gap-2 text-[10px] text-slate-400 truncate">
                             <span className="flex items-center gap-0.5">
                               <Calendar className="w-3 h-3 text-slate-400" />
                               {new Date(sale.createdAt).toLocaleDateString("az-AZ", { day: "2-digit", month: "short" })}
@@ -288,7 +289,7 @@ export default function GlobalSearchBar() {
                               </span>
                             )}
                           </div>
-                          <div className="flex items-center gap-2 text-[10px] text-slate-450 truncate">
+                          <div className="flex items-center gap-2 text-[10px] text-slate-400 truncate">
                             <span className="flex items-center gap-0.5 font-mono">
                               <Phone className="w-3 h-3 text-slate-400" />
                               {cust.phone}
@@ -343,7 +344,7 @@ export default function GlobalSearchBar() {
                               {prod.SKU}
                             </span>
                           </div>
-                          <div className="flex items-center gap-2 text-[10px] text-slate-450 truncate">
+                          <div className="flex items-center gap-2 text-[10px] text-slate-400 truncate">
                             <span className="bg-blue-50 text-blue-700 px-1 py-0.2 rounded text-[9px] font-medium font-sans">
                               {prod.category}
                             </span>
@@ -368,7 +369,7 @@ export default function GlobalSearchBar() {
             </div>
             
             {/* Command Helper Footer */}
-            <div className="bg-slate-50/90 px-4 py-2 text-[10px] text-slate-450 border-t border-slate-100 flex items-center justify-between font-sans shrink-0">
+            <div className="bg-slate-50/90 px-4 py-2 text-[10px] text-slate-400 border-t border-slate-100 flex items-center justify-between font-sans shrink-0">
               <span className="flex items-center gap-1 font-medium">
                 <CornerDownLeft className="w-3 h-3 text-slate-400" />
                 <span>Nəticəyə klikləyərək ətraflı baxın</span>

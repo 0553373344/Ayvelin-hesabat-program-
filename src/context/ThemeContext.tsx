@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
+import { syncSystemBarsTheme } from "../utils/androidBridge";
 
 type Theme = "light" | "dark";
 
@@ -25,6 +26,10 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       document.documentElement.classList.add("dark");
     }
   }, []);
+
+  useEffect(() => {
+    syncSystemBarsTheme(theme);
+  }, [theme]);
 
   const toggleTheme = () => {
     setTheme((prev) => {

@@ -608,7 +608,7 @@ export default function BiCustomerAnalytics({ customers, sales, settings }: BiCu
           <div className="lg:col-span-5 flex flex-col justify-between gap-4">
             
             {/* Top Widget: Graded Performance Summary */}
-            <div className="bg-slate-50 border border-slate-150/70 p-4 rounded-2xl flex-1 flex flex-col justify-between space-y-4">
+            <div className="bg-slate-50 border border-slate-200/70 p-4 rounded-2xl flex-1 flex flex-col justify-between space-y-4">
               <div>
                 <div className="flex justify-between items-center pb-2.5 border-b border-slate-205">
                   <h4 className="text-xs font-bold text-slate-850 flex items-center gap-1.5 leading-none">
@@ -703,7 +703,7 @@ export default function BiCustomerAnalytics({ customers, sales, settings }: BiCu
                         <Map className="w-6 h-6" />
                       </div>
                       <p className="text-xs font-bold text-slate-800">Sektor Seçilməyib</p>
-                      <p className="text-[10px] text-slate-450 max-w-[220px]">
+                      <p className="text-[10px] text-slate-400 max-w-[220px]">
                         Sol xəritədə hər hansı bir coğrafi dairəyə və ya kəsişmə nöqtəsinə klikləyərək reytinq analizini buraya çağırın.
                       </p>
                     </div>
@@ -716,11 +716,11 @@ export default function BiCustomerAnalytics({ customers, sales, settings }: BiCu
                 <p className="text-[10px] font-bold text-slate-505 uppercase tracking-wider">Cari Qiymətləndirmə Bölgüsü:</p>
                 <div className="grid grid-cols-2 gap-2 text-[10px]">
                   <div className="bg-white border border-indigo-50/55 p-2 rounded-xl flex items-center justify-between">
-                    <span className="text-slate-450 font-bold">🔴 Çox Yüksək:</span>
+                    <span className="text-slate-400 font-bold">🔴 Çox Yüksək:</span>
                     <span className="font-extrabold text-slate-800 bg-red-50 text-red-650 px-2 py-0.5 rounded-md font-mono">{gradeCounts.critical} bölgə</span>
                   </div>
                   <div className="bg-white border border-indigo-50/55 p-2 rounded-xl flex items-center justify-between">
-                    <span className="text-slate-450 font-bold">🟠 Yüksək:</span>
+                    <span className="text-slate-400 font-bold">🟠 Yüksək:</span>
                     <span className="font-extrabold text-slate-800 bg-amber-50 text-amber-650 px-2 py-0.5 rounded-md font-mono">{gradeCounts.high} bölgə</span>
                   </div>
                   <div className="bg-white border border-indigo-50/55 p-2 rounded-xl flex items-center justify-between">
@@ -728,7 +728,7 @@ export default function BiCustomerAnalytics({ customers, sales, settings }: BiCu
                     <span className="font-extrabold text-slate-850 bg-emerald-50 text-emerald-650 px-2 py-0.5 rounded-md font-mono">{gradeCounts.medium} bölgə</span>
                   </div>
                   <div className="bg-white border border-indigo-50/55 p-2 rounded-xl flex items-center justify-between">
-                    <span className="text-slate-450 font-bold">🔵 Coğrafi Stabil:</span>
+                    <span className="text-slate-400 font-bold">🔵 Coğrafi Stabil:</span>
                     <span className="font-extrabold text-slate-800 bg-sky-50 text-sky-650 px-2 py-0.5 rounded-md font-mono">{gradeCounts.low} bölgə</span>
                   </div>
                 </div>

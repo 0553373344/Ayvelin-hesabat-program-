@@ -13,6 +13,7 @@ import {
   Bot
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
+import { wsUrl, isNativeWithoutBackend } from "../utils/apiConfig";
 
 interface LiveVoiceModalProps {
   isOpen: boolean;
@@ -66,9 +67,12 @@ export default function LiveVoiceModal({ isOpen, onClose }: LiveVoiceModalProps)
       nextStartTimeRef.current = outputAudioCtx.currentTime;
 
       // 2. Setup WebSocket connection to /live
-      const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-      const wsUrl = `${protocol}//${location.host}/live`;
-      const ws = new WebSocket(wsUrl);
+      if (isNativeWithoutBackend()) {
+        setErrorMessage("Canlı səsli köməkçi üçün server ünvanı təyin edilməyib. Zəhmət olmasa 'Səlahiyyətli İdarəetmə' bölməsindən server URL-ni daxil edin.");
+        setStatus("error");
+        return;
+      }
+      const ws = new WebSocket(wsUrl("/live"));
       wsRef.current = ws;
 
       ws.onopen = () => {
