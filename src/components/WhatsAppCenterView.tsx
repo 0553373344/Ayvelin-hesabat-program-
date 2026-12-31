@@ -1,4 +1,5 @@
-import React, { useState, useMemo, useEffect, useRef } from "react";
+import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
+import { App as CapApp } from "@capacitor/app";
 import {
   MessageCircle,
   User,
@@ -9,7 +10,6 @@ import {
   SkipForward,
   RotateCcw,
   Download,
-  Cloud,
   ShieldAlert,
   Eye,
   EyeOff,
@@ -21,6 +21,11 @@ import {
   ExternalLink,
   Plug,
   QrCode,
+  Smartphone,
+  Copy,
+  ChevronDown,
+  ChevronUp,
+  Radio,
 } from "lucide-react";
 import { useData } from "../context/DataContext";
 import { Customer, WhatsAppGatewayConfig } from "../types";
@@ -34,13 +39,33 @@ import {
   sendWhatsAppViaGateway,
   testWhatsAppGateway,
 } from "../utils/whatsappGatewayService";
+import {
+  LocalWhatsAppTarget,
+  MACRODROID_BROADCAST_ACTION,
+  WHATSAPP_BUSINESS_SEND_VIEW_ID,
+  WHATSAPP_SEND_VIEW_ID,
+  WhatsAppMacroEnv,
+  getWhatsAppMacroEnv,
+  isAndroidNativeApp,
+  openMacroDroidOrPlayStore,
+  openWhatsAppAndTriggerMacro,
+  sendMacroTestSignal,
+} from "../utils/whatsappMacroBridge";
 
 type AudienceSegment = "all" | "vip" | "sleeping" | "pending" | "custom";
+type BulkEngineMode = "macrodroid" | "gateway";
 
 interface MessageTemplate {
   id: string;
   label: string;
   text: string;
+}
+
+interface MacroQueueEntry {
+  id: string;
+  name: string;
+  phone: string;
+  message: string;
 }
 
 const DEFAULT_TEMPLATES: MessageTemplate[] = [
@@ -82,7 +107,6 @@ function loadInitialGateway(fromSettings?: WhatsAppGatewayConfig): WhatsAppGatew
     if (raw) {
       return { ...DEFAULT_WHATSAPP_GATEWAY, ...JSON.parse(raw) };
     }
-    // Migrate legacy v1 Meta Cloud config if present
     const legacy = localStorage.getItem("ayvelin_wa_cloud_api_v1");
     if (legacy) {
       const parsed = JSON.parse(legacy);
@@ -106,10 +130,11 @@ function loadInitialGateway(fromSettings?: WhatsAppGatewayConfig): WhatsAppGatew
 export default function WhatsAppCenterView() {
   const { customers, sales, settings, saveSettings, addToast } = useData();
   const businessName = settings.businessName || "Ayvelin";
+  const isAndroid = isAndroidNativeApp();
 
   const [activeTab, setActiveTab] = useState<"bulk" | "individual" | "gateway">("bulk");
 
-  // --- GATEWAY CONFIG (synced via Firestore settings.whatsappGateway + localStorage cache) ---
+  // --- GATEWAY CONFIG ---
   const [gateway, setGateway] = useState<WhatsAppGatewayConfig>(() =>
     loadInitialGateway(settings.whatsappGateway)
   );
@@ -126,6 +151,36 @@ export default function WhatsAppCenterView() {
 
   const gatewayReady = isGatewayConfigured(gateway);
 
+  // --- ENGINE SELECTOR: Local MacroDroid (default on Android!) vs Cloud/QR Gateway ---
+  const [bulkEngine, setBulkEngine] = useState<BulkEngineMode>(() =>
+    isAndroid ? "macrodroid" : "gateway"
+  );
+
+  // --- MACRODROID LOCAL ENVIRONMENT & SEQUENTIAL LOOP STATE ---
+  const [macroEnv, setMacroEnv] = useState<WhatsAppMacroEnv>({
+    available: false,
+    whatsappInstalled: false,
+    businessInstalled: false,
+    macroDroidInstalled: false,
+    broadcastAction: MACRODROID_BROADCAST_ACTION,
+  });
+  const [localTargetApp, setLocalTargetApp] = useState<LocalWhatsAppTarget>("auto");
+  const [showMacroGuide, setShowMacroGuide] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  const macroQueueRef = useRef<MacroQueueEntry[]>([]);
+  const macroIndexRef = useRef<number>(0);
+  const macroRunningRef = useRef<boolean>(false);
+  const macroWaitingReturnRef = useRef<boolean>(false);
+  const macroLaunchedAtRef = useRef<number>(0);
+  const macroTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const macroCountdownIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const refreshMacroEnv = useCallback(async () => {
+    const env = await getWhatsAppMacroEnv();
+    setMacroEnv(env);
+  }, []);
+
   // --- INDIVIDUAL MODE ---
   const [singleSearch, setSingleSearch] = useState("");
   const [selectedSingleCustomerId, setSelectedSingleCustomerId] = useState<string>("");
@@ -133,7 +188,7 @@ export default function WhatsAppCenterView() {
   const [singleMessage, setSingleMessage] = useState(DEFAULT_TEMPLATES[0].text);
   const [sendingSingleAuto, setSendingSingleAuto] = useState(false);
 
-  // --- BULK AUTO-SENDER & QUEUE MODE ---
+  // --- BULK QUEUE STATE ---
   const [segment, setSegment] = useState<AudienceSegment>("vip");
   const [bulkSearch, setBulkSearch] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -150,11 +205,178 @@ export default function WhatsAppCenterView() {
   >([]);
   const stopFlagRef = useRef(false);
 
+  const delayPresetRef = useRef(delayPreset);
+  delayPresetRef.current = delayPreset;
+  const localTargetAppRef = useRef(localTargetApp);
+  localTargetAppRef.current = localTargetApp;
+
+  const clearMacroTimers = useCallback(() => {
+    if (macroTimerRef.current) {
+      clearTimeout(macroTimerRef.current);
+      macroTimerRef.current = null;
+    }
+    if (macroCountdownIntervalRef.current) {
+      clearInterval(macroCountdownIntervalRef.current);
+      macroCountdownIntervalRef.current = null;
+    }
+  }, []);
+
+  const dispatchMacroItemAtIndex = useCallback(
+    async (idx: number) => {
+      const list = macroQueueRef.current;
+      if (!macroRunningRef.current || idx >= list.length) {
+        clearMacroTimers();
+        macroRunningRef.current = false;
+        macroWaitingReturnRef.current = false;
+        setAutoRunning(false);
+        setAutoStatusLine("");
+        if (idx >= list.length && list.length > 0) {
+          addToast({
+            type: "success",
+            title: "Toplu Göndəriş Tamamlandı",
+            content: `Cihazdakı WhatsApp ilə ${list.length} müştəri növbəsi başa çatdı ✓`,
+          });
+        }
+        return;
+      }
+
+      const item = list[idx];
+      macroIndexRef.current = idx;
+      macroWaitingReturnRef.current = true;
+      macroLaunchedAtRef.current = Date.now();
+      setAutoStatusLine(
+        `WhatsApp açılır (${idx + 1}/${list.length}): ${item.name} (+${item.phone})`
+      );
+
+      try {
+        await openWhatsAppAndTriggerMacro({
+          phone: item.phone,
+          message: item.message,
+          name: item.name,
+          targetApp: localTargetAppRef.current,
+          index: idx + 1,
+          total: list.length,
+          triggerMacro: true,
+        });
+      } catch (err: any) {
+        macroWaitingReturnRef.current = false;
+        setFailedIds((prev) => new Set(prev).add(item.id));
+        setAutoLogs((prev) =>
+          [
+            {
+              name: item.name,
+              phone: `+${item.phone}`,
+              ok: false,
+              detail: err?.message || "WhatsApp açılmadı",
+            },
+            ...prev,
+          ].slice(0, 100)
+        );
+        // Move to next item after short pause
+        macroTimerRef.current = setTimeout(() => {
+          if (macroRunningRef.current) {
+            dispatchMacroItemAtIndex(idx + 1);
+          }
+        }, 1200);
+      }
+    },
+    [addToast, clearMacroTimers]
+  );
+
+  const handleReturnedFromWhatsApp = useCallback(() => {
+    if (!macroRunningRef.current || !macroWaitingReturnRef.current) return;
+    // Ignore instant focus flickers within 800ms of launching WhatsApp
+    if (Date.now() - macroLaunchedAtRef.current < 800) return;
+
+    macroWaitingReturnRef.current = false;
+    const completedIdx = macroIndexRef.current;
+    const list = macroQueueRef.current;
+    const finishedItem = list[completedIdx];
+
+    if (finishedItem) {
+      setSentIds((prev) => new Set(prev).add(finishedItem.id));
+      setAutoLogs((prev) =>
+        [
+          {
+            name: finishedItem.name,
+            phone: `+${finishedItem.phone}`,
+            ok: true,
+            detail: "WhatsApp + MacroDroid ✓",
+          },
+          ...prev,
+        ].slice(0, 100)
+      );
+    }
+
+    const nextIdx = completedIdx + 1;
+    if (nextIdx >= list.length) {
+      clearMacroTimers();
+      macroRunningRef.current = false;
+      setAutoRunning(false);
+      setAutoStatusLine("");
+      addToast({
+        type: "success",
+        title: "Toplu Avto-Göndəriş Tamamlandı",
+        content: `Bütün ${list.length} mesaj cihazdakı WhatsApp vasitəsilə tamamlandı ✓`,
+      });
+      return;
+    }
+
+    // Randomized anti-ban countdown in foreground before launching next WhatsApp chat
+    const preset = delayPresetRef.current;
+    const [minSec, maxSec] =
+      preset === "fast" ? [2, 3] : preset === "safe" ? [6, 9] : [3, 6];
+    const waitMs = Math.round((minSec + Math.random() * (maxSec - minSec)) * 1000);
+    const nextItem = list[nextIdx];
+    const targetEnd = Date.now() + waitMs;
+
+    clearMacroTimers();
+    const updateLabel = () => {
+      const remainSec = Math.max(0, (targetEnd - Date.now()) / 1000).toFixed(1);
+      setAutoStatusLine(
+        `Növbəti (${nextIdx + 1}/${list.length}): ${nextItem.name} — ${remainSec} san gözlənilir...`
+      );
+    };
+    updateLabel();
+    macroCountdownIntervalRef.current = setInterval(updateLabel, 250);
+
+    macroTimerRef.current = setTimeout(() => {
+      clearMacroTimers();
+      if (macroRunningRef.current) {
+        dispatchMacroItemAtIndex(nextIdx);
+      }
+    }, waitMs);
+  }, [addToast, clearMacroTimers, dispatchMacroItemAtIndex]);
+
   useEffect(() => {
+    refreshMacroEnv();
+    if (!isAndroid) return;
+
+    let appStateHandle: { remove: () => Promise<void> } | null = null;
+    CapApp.addListener("appStateChange", ({ isActive }) => {
+      if (isActive) {
+        refreshMacroEnv();
+        handleReturnedFromWhatsApp();
+      }
+    }).then((h) => {
+      appStateHandle = h;
+    });
+
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        handleReturnedFromWhatsApp();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+
     return () => {
       stopFlagRef.current = true;
+      macroRunningRef.current = false;
+      clearMacroTimers();
+      document.removeEventListener("visibilitychange", onVisible);
+      appStateHandle?.remove().catch(() => {});
     };
-  }, []);
+  }, [isAndroid, refreshMacroEnv, handleReturnedFromWhatsApp, clearMacroTimers]);
 
   const validCustomers = useMemo(
     () => customers.filter((c) => !c.isBlacklisted && Boolean(toWhatsAppPhone(c.phone))),
@@ -239,6 +461,82 @@ export default function WhatsAppCenterView() {
       .replace(/\{şəhər\}/gi, customer?.city || "");
   };
 
+  const copyToClipboard = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey(null), 2000);
+      addToast({ type: "success", title: "Kopyalandı", content: text });
+    } catch {
+      addToast({ type: "info", title: "Kopyalama", content: text });
+    }
+  };
+
+  // --- Start MacroDroid 1-Click Local Bulk Campaign ---
+  const handleStartMacroBulk = async () => {
+    if (!isAndroid) {
+      addToast({
+        type: "info",
+        title: "Android Tətbiq Özəlliyi",
+        content: "MacroDroid lokal WhatsApp avtomatlaşdırması Ayvelin Android APK-da işləyir.",
+      });
+      return;
+    }
+    if (!macroEnv.whatsappInstalled && !macroEnv.businessInstalled) {
+      addToast({
+        type: "error",
+        title: "WhatsApp Tapılmadı",
+        content: "Bu cihazda WhatsApp və ya WhatsApp Business quraşdırılmayıb.",
+      });
+      return;
+    }
+    if (!macroEnv.macroDroidInstalled) {
+      setShowMacroGuide(true);
+      addToast({
+        type: "warning",
+        title: "MacroDroid Quraşdırılmayıb",
+        content: "Göndər düyməsini avtomatik basması üçün Google Play-dən pulsuz MacroDroid yükləyin.",
+      });
+      return;
+    }
+    if (remainingQueue.length === 0) {
+      addToast({
+        type: "warning",
+        title: "Növbə Boşdur",
+        content: "Göndəriləcək müştəri qalmayıb. Yenidən başlamaq üçün 'Sıfırla' basın.",
+      });
+      return;
+    }
+    if (!bulkMessage.trim()) {
+      addToast({ type: "warning", title: "Mesaj Boşdur", content: "Mesaj mətni yazın." });
+      return;
+    }
+
+    const entries: MacroQueueEntry[] = remainingQueue
+      .map((c) => ({
+        id: c.id,
+        name: c.name || "Müştəri",
+        phone: toWhatsAppPhone(c.phone),
+        message: formatPersonalMessage(bulkMessage, c),
+      }))
+      .filter((x) => Boolean(x.phone));
+
+    if (entries.length === 0) {
+      addToast({ type: "warning", title: "Nömrə Yoxdur", content: "Uyğun nömrə tapılmadı." });
+      return;
+    }
+
+    clearMacroTimers();
+    macroQueueRef.current = entries;
+    macroIndexRef.current = 0;
+    macroRunningRef.current = true;
+    macroWaitingReturnRef.current = false;
+    setAutoLogs([]);
+    setAutoRunning(true);
+
+    dispatchMacroItemAtIndex(0);
+  };
+
   // --- Gateway Save & Test ---
   const handleSaveGateway = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -247,7 +545,7 @@ export default function WhatsAppCenterView() {
       try {
         localStorage.setItem(WA_GATEWAY_LOCAL_KEY, JSON.stringify(gateway));
       } catch {
-        // ignore storage error
+        // ignore
       }
       await saveSettings({
         ...settings,
@@ -304,7 +602,7 @@ export default function WhatsAppCenterView() {
       addToast({
         type: "warning",
         title: "Telefon Nömrəsi",
-        content: "Zəhmət olmasa müştəri seçin və ya düzgün mobil nömrə daxil edin (məs: 050 123 45 67).",
+        content: "Zəhmət olmasa müştəri seçin və ya düzgün mobil nömrə daxil edin.",
       });
       return;
     }
@@ -316,36 +614,56 @@ export default function WhatsAppCenterView() {
     );
   };
 
-  const handleSendIndividualAuto = async () => {
-    if (!gatewayReady) {
-      setActiveTab("gateway");
-      addToast({
-        type: "warning",
-        title: "Avto-Bağlantı Lazımdır",
-        content: "1 kliklə birbaşa göndərmək üçün əvvəlcə QR Gateway və ya Meta Cloud API qoşun.",
-      });
-      return;
-    }
+  const handleSendIndividualMacro = async () => {
     const targetPhoneRaw = selectedSingleCustomer ? selectedSingleCustomer.phone : customPhone;
     const phone = toWhatsAppPhone(targetPhoneRaw);
     if (!phone) {
-      addToast({
-        type: "warning",
-        title: "Telefon Nömrəsi",
-        content: "Düzgün mobil nömrə daxil edin.",
-      });
+      addToast({ type: "warning", title: "Telefon Nömrəsi", content: "Düzgün nömrə daxil edin." });
       return;
     }
     if (!singleMessage.trim()) {
       addToast({ type: "warning", title: "Mesaj Boşdur", content: "Mesaj mətni yazın." });
       return;
     }
+    try {
+      await openWhatsAppAndTriggerMacro({
+        phone,
+        message: formatPersonalMessage(singleMessage, selectedSingleCustomer),
+        name: selectedSingleCustomer?.name || `+${phone}`,
+        targetApp: localTargetApp,
+        index: 1,
+        total: 1,
+        triggerMacro: true,
+      });
+    } catch (err: any) {
+      addToast({
+        type: "error",
+        title: "WhatsApp Xətası",
+        content: err?.message || "WhatsApp açılmadı.",
+      });
+    }
+  };
 
+  const handleSendIndividualGateway = async () => {
+    if (!gatewayReady) {
+      setActiveTab("gateway");
+      addToast({
+        type: "warning",
+        title: "API Bağlantısı Lazımdır",
+        content: "Bulud/QR API ilə göndərmək üçün əvvəlcə API ayarlarını daxil edin.",
+      });
+      return;
+    }
+    const targetPhoneRaw = selectedSingleCustomer ? selectedSingleCustomer.phone : customPhone;
+    const phone = toWhatsAppPhone(targetPhoneRaw);
+    if (!phone) {
+      addToast({ type: "warning", title: "Telefon Nömrəsi", content: "Düzgün nömrə daxil edin." });
+      return;
+    }
     setSendingSingleAuto(true);
     const text = formatPersonalMessage(singleMessage, selectedSingleCustomer);
     const res = await sendWhatsAppViaGateway(gateway, { phone, text });
     setSendingSingleAuto(false);
-
     addToast({
       type: res.ok ? "success" : "error",
       title: res.ok ? "Mesaj Avtomatik Göndərildi" : "Göndəriş Xətası",
@@ -353,7 +671,7 @@ export default function WhatsAppCenterView() {
     });
   };
 
-  // --- 1-Click Sequential Bulk Auto-Sender ---
+  // --- Cloud / QR Gateway Bulk Runner ---
   const sleepInterruptible = async (ms: number) => {
     const step = 200;
     let elapsed = 0;
@@ -363,29 +681,22 @@ export default function WhatsAppCenterView() {
     }
   };
 
-  const handleStartAutoBulk = async () => {
+  const handleStartGatewayBulk = async () => {
     if (!gatewayReady) {
       setActiveTab("gateway");
       addToast({
         type: "warning",
-        title: "Avto-Göndəriş Bağlantısı Yoxdur",
-        content:
-          "Tək tıkla arxa planda avtomatik göndərmək üçün əvvəlcə QR kodla Green-API (pulsuz) və ya Meta Cloud API qoşun.",
+        title: "Bulud / QR API Qurulmayıb",
+        content: "Əvvəlcə 'QR / Bulud API' bölməsindən bağlantını daxil edin.",
       });
       return;
     }
-
     if (remainingQueue.length === 0) {
       addToast({
         type: "warning",
         title: "Növbə Boşdur",
-        content: "Göndəriləcək müştəri qalmayıb. Yenidən başlamaq üçün 'Sıfırla' basın.",
+        content: "Göndəriləcək müştəri qalmayıb.",
       });
-      return;
-    }
-
-    if (!bulkMessage.trim() && !(gateway.provider === "meta_cloud" && gateway.metaMode !== "text")) {
-      addToast({ type: "warning", title: "Mesaj Boşdur", content: "Göndəriləcək mesajı yazın." });
       return;
     }
 
@@ -437,7 +748,6 @@ export default function WhatsAppCenterView() {
         ].slice(0, 100)
       );
 
-      // Randomized anti-ban delay before next message
       if (i < queueSnapshot.length - 1 && !stopFlagRef.current) {
         const waitMs = Math.round((minSec + Math.random() * (maxSec - minSec)) * 1000);
         setAutoStatusLine(
@@ -458,9 +768,18 @@ export default function WhatsAppCenterView() {
     });
   };
 
-  const handleStopAutoBulk = () => {
+  const handleStopAnyBulk = () => {
     stopFlagRef.current = true;
-    setAutoStatusLine("Dayandırılır...");
+    macroRunningRef.current = false;
+    macroWaitingReturnRef.current = false;
+    clearMacroTimers();
+    setAutoRunning(false);
+    setAutoStatusLine("");
+    addToast({
+      type: "info",
+      title: "Otomosyon Dayandırıldı",
+      content: `İndiyədək ${sentIds.size} mesaj göndərildi.`,
+    });
   };
 
   // --- Manual Queue fallback ---
@@ -530,6 +849,17 @@ export default function WhatsAppCenterView() {
     }
   };
 
+  const handleSendTestBroadcast = async () => {
+    const res = await sendMacroTestSignal();
+    addToast({
+      type: res.sent ? "success" : "info",
+      title: res.sent ? "MacroDroid Siqnalı Göndərildi" : "Yalnız Android APK-da",
+      content: res.sent
+        ? `Yayın göndərildi: ${res.action}`
+        : "Bu test Android tətbiqi daxilində işləyir.",
+    });
+  };
+
   const progressPct =
     bulkTargets.length > 0
       ? Math.round(((sentIds.size + failedIds.size + skippedIds.size) / bulkTargets.length) * 100)
@@ -541,14 +871,14 @@ export default function WhatsAppCenterView() {
       <div className="card-ink p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="space-y-1.5">
           <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/20 text-lime text-[11px] font-bold">
-            <Zap className="w-3.5 h-3.5" />
-            <span>Tək Tıkla Avtomatik WhatsApp Göndərici</span>
+            <Smartphone className="w-3.5 h-3.5" />
+            <span>Telefon & Planşet WhatsApp Avto-Göndərici</span>
           </div>
           <h1 className="text-xl sm:text-2xl font-bold text-white">
-            WhatsApp Müştəri Əlaqə & Toplu Avto-Göndəriş Paneli
+            WhatsApp Toplu & Fərdi Avtomatlaşdırma Mərkəzi
           </h1>
           <p className="text-xs text-slate-300 max-w-2xl leading-relaxed">
-            Öz şəxsi WhatsApp nömrənizi QR kodla (Green-API / UltraMsg) və ya Meta Cloud API ilə 1 dəfə qoşun — proqram WhatsApp ekranını açmadan və göndər düyməsi basdırmadan bütün müştərilərə tək tıkla sıra ilə avtomatik mesaj göndərsin.
+            Cihazınızdakı öz WhatsApp / WhatsApp Business tətbiqi ilə <b>MacroDroid</b> vasitəsilə heç bir kənar hesab açmadan tək tıkla sıra ilə avtomatik mesaj göndərin — yaxud bulud QR/Cloud API istifadə edin.
           </p>
         </div>
         <div className="text-right shrink-0">
@@ -595,9 +925,9 @@ export default function WhatsAppCenterView() {
           }`}
         >
           <QrCode className="w-4 h-4" />
-          <span>Avto-Göndəriş Bağlantısı (QR / API)</span>
+          <span>QR / Bulud API (Alternativ)</span>
           <span
-            className={`w-2 h-2 rounded-full ${gatewayReady ? "bg-emerald-500" : "bg-amber-400"}`}
+            className={`w-2 h-2 rounded-full ${gatewayReady ? "bg-emerald-500" : "bg-slate-400"}`}
           />
         </button>
       </div>
@@ -774,67 +1104,301 @@ export default function WhatsAppCenterView() {
                 </button>
               </div>
 
-              {/* Gateway Status Banner */}
-              <div
-                className={`p-3.5 rounded-2xl border space-y-2 ${
-                  gatewayReady
-                    ? "bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-800/50"
-                    : "bg-amber-50/80 dark:bg-amber-950/25 border-amber-200 dark:border-amber-800/50"
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-extrabold">
-                    <span
-                      className={`w-2.5 h-2.5 rounded-full ${
-                        gatewayReady ? "bg-emerald-500" : "bg-amber-500 animate-pulse"
-                      }`}
-                    />
-                    <span
-                      className={
-                        gatewayReady
-                          ? "text-emerald-800 dark:text-emerald-300"
-                          : "text-amber-900 dark:text-amber-200"
-                      }
-                    >
-                      {gatewayReady
-                        ? getProviderDisplayName(gateway.provider)
-                        : "Avto-Göndəriş Bağlantısı Qurulmayıb"}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab("gateway")}
-                    className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1"
-                  >
-                    <SettingsIcon className="w-3 h-3" />
-                    <span>{gatewayReady ? "Ayarlar" : "Bağlantı Qur"}</span>
-                  </button>
-                </div>
-                {!gatewayReady && (
-                  <p className="text-[11px] text-amber-800 dark:text-amber-200 leading-relaxed">
-                    WhatsApp-da əllə <b>Göndər</b> basmadan tək tıkla sıra ilə avtomatik göndərmək üçün <b>"Bağlantı Qur"</b> bölməsindən şəxsi WhatsApp-ınızı <b>QR kodla (Green-API — pulsuz planı var)</b> 1 dəqiqəyə qoşun.
-                  </p>
-                )}
+              {/* Engine Switch: Device WhatsApp (MacroDroid) vs Cloud/QR Gateway */}
+              <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-100 dark:bg-[#1f2225]">
+                <button
+                  type="button"
+                  disabled={autoRunning}
+                  onClick={() => setBulkEngine("macrodroid")}
+                  className={`py-2 px-2.5 rounded-xl text-[11px] font-extrabold transition-all flex items-center justify-center gap-1.5 ${
+                    bulkEngine === "macrodroid"
+                      ? "bg-white dark:bg-[#2b2f35] text-emerald-700 dark:text-emerald-300 shadow-sm"
+                      : "text-slate-500 dark:text-slate-400"
+                  }`}
+                >
+                  <Smartphone className="w-3.5 h-3.5" />
+                  <span>Cihaz WhatsApp</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={autoRunning}
+                  onClick={() => setBulkEngine("gateway")}
+                  className={`py-2 px-2.5 rounded-xl text-[11px] font-extrabold transition-all flex items-center justify-center gap-1.5 ${
+                    bulkEngine === "gateway"
+                      ? "bg-white dark:bg-[#2b2f35] text-emerald-700 dark:text-emerald-300 shadow-sm"
+                      : "text-slate-500 dark:text-slate-400"
+                  }`}
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  <span>QR / Bulud API</span>
+                </button>
               </div>
 
-              {/* Anti-Ban Pacing */}
-              <div className="text-xs">
-                <label className="block text-[10px] font-bold text-slate-500 mb-1">
-                  Mesajlar Arası Fasilə (Anti-Ban)
-                </label>
-                <select
-                  value={delayPreset}
-                  disabled={autoRunning}
-                  onChange={(e) =>
-                    setDelayPreset(e.target.value as "fast" | "recommended" | "safe")
-                  }
-                  className="w-full px-3 py-2 rounded-xl text-xs font-semibold bg-slate-50 dark:bg-[#1f2225] border border-slate-200 dark:border-[#2a2d31]"
-                >
-                  <option value="fast">Sürətli (2–4 saniyə)</option>
-                  <option value="recommended">Tövsiyə olunan (4–7 saniyə)</option>
-                  <option value="safe">Maksimum Təhlükəsiz (7–11 saniyə)</option>
-                </select>
-              </div>
+              {/* ENGINE A: LOCAL DEVICE WHATSAPP + MACRODROID */}
+              {bulkEngine === "macrodroid" && (
+                <div className="space-y-3">
+                  <div
+                    className={`p-3.5 rounded-2xl border space-y-2.5 ${
+                      macroEnv.macroDroidInstalled
+                        ? "bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-800/50"
+                        : "bg-amber-50/80 dark:bg-amber-950/25 border-amber-200 dark:border-amber-800/50"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-extrabold">
+                        <span
+                          className={`w-2.5 h-2.5 rounded-full ${
+                            macroEnv.macroDroidInstalled
+                              ? "bg-emerald-500"
+                              : "bg-amber-500 animate-pulse"
+                          }`}
+                        />
+                        <span
+                          className={
+                            macroEnv.macroDroidInstalled
+                              ? "text-emerald-800 dark:text-emerald-300"
+                              : "text-amber-900 dark:text-amber-200"
+                          }
+                        >
+                          {!isAndroid
+                            ? "Android APK-da aktivdir"
+                            : macroEnv.macroDroidInstalled
+                            ? "MacroDroid Quraşdırılıb ✓"
+                            : "Pulsuz MacroDroid Lazımdır"}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowMacroGuide((v) => !v)}
+                        className="px-2 py-1 rounded-lg bg-white/90 dark:bg-slate-800 text-[10px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1"
+                      >
+                        <span>Təlimat</span>
+                        {showMacroGuide ? (
+                          <ChevronUp className="w-3 h-3" />
+                        ) : (
+                          <ChevronDown className="w-3 h-3" />
+                        )}
+                      </button>
+                    </div>
+
+                    {isAndroid && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                        <span
+                          className={`px-2 py-0.5 rounded-md font-bold ${
+                            macroEnv.whatsappInstalled
+                              ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300"
+                              : "bg-slate-100 text-slate-500 dark:bg-slate-800"
+                          }`}
+                        >
+                          {macroEnv.whatsappInstalled ? "✓ WhatsApp" : "✗ WhatsApp"}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-md font-bold ${
+                            macroEnv.businessInstalled
+                              ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/50 dark:text-emerald-300"
+                              : "bg-slate-100 text-slate-500 dark:bg-slate-800"
+                          }`}
+                        >
+                          {macroEnv.businessInstalled ? "✓ WA Business" : "✗ WA Business"}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={openMacroDroidOrPlayStore}
+                          className="ml-auto px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold text-[10px] flex items-center gap-1"
+                        >
+                          <span>
+                            {macroEnv.macroDroidInstalled ? "MacroDroid Aç" : "Play Store-dan Yüklə"}
+                          </span>
+                          <ExternalLink className="w-3 h-3" />
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Collapsible 60-Second MacroDroid Setup Guide (AZ + TR/EN labels) */}
+                    {(showMacroGuide || (isAndroid && !macroEnv.macroDroidInstalled)) && (
+                      <div className="pt-2 border-t border-amber-200/70 dark:border-amber-800/40 space-y-2.5 text-[11px] text-slate-800 dark:text-slate-200 leading-relaxed">
+                        <p className="font-bold">
+                          MacroDroid-də 1 dəfə "Makro Ekle" (Add Macro) yaradın (1 dəqiqə çəkir):
+                        </p>
+
+                        <div className="space-y-1.5 bg-white/80 dark:bg-slate-900/70 p-2.5 rounded-xl border border-slate-200/60 dark:border-slate-700">
+                          <div className="font-extrabold text-rose-600 dark:text-rose-400">
+                            1. Tetikleyici (Trigger):
+                          </div>
+                          <div>
+                            <b>Bağlantı / Sistem → Intent Alındı</b> (<i>Intent Received</i>) → Eylem (Action) bölməsinə bunu yapışdırın:
+                          </div>
+                          <div className="flex items-center justify-between gap-1.5 bg-slate-100 dark:bg-slate-800 px-2 py-1.5 rounded-lg font-mono text-[10px]">
+                            <span className="truncate">{MACRODROID_BROADCAST_ACTION}</span>
+                            <button
+                              type="button"
+                              onClick={() => copyToClipboard("action", MACRODROID_BROADCAST_ACTION)}
+                              className="px-2 py-0.5 rounded bg-slate-800 text-white shrink-0 flex items-center gap-1"
+                            >
+                              <Copy className="w-3 h-3" />
+                              <span>{copiedKey === "action" ? "✓" : "Kopyala"}</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5 bg-white/80 dark:bg-slate-900/70 p-2.5 rounded-xl border border-slate-200/60 dark:border-slate-700">
+                          <div className="font-extrabold text-blue-600 dark:text-blue-400">
+                            2. Eylemler (Actions) — 4 addım sıra ilə:
+                          </div>
+                          <ol className="list-decimal pl-4 space-y-1.5">
+                            <li>
+                              <b>MacroDroid'e Özel → Sonraki Eylemden Önce Bekle</b> (<i>Wait</i>) → <b>2 saniyə</b>
+                            </li>
+                            <li>
+                              <b>Cihaz Eylemleri → UI Etkileşimi → Tıkla → Görünüm Kimliği (View ID)</b> seçib uyğun kodu yapışdırın:
+                              <div className="mt-1 space-y-1">
+                                <div className="flex items-center justify-between gap-1 bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded font-mono text-[10px]">
+                                  <span>WhatsApp: {WHATSAPP_SEND_VIEW_ID}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => copyToClipboard("wa", WHATSAPP_SEND_VIEW_ID)}
+                                    className="px-1.5 py-0.5 rounded bg-emerald-600 text-white shrink-0"
+                                  >
+                                    {copiedKey === "wa" ? "✓" : "Kopyala"}
+                                  </button>
+                                </div>
+                                <div className="flex items-center justify-between gap-1 bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded font-mono text-[10px]">
+                                  <span>Business: {WHATSAPP_BUSINESS_SEND_VIEW_ID}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      copyToClipboard("w4b", WHATSAPP_BUSINESS_SEND_VIEW_ID)
+                                    }
+                                    className="px-1.5 py-0.5 rounded bg-emerald-600 text-white shrink-0"
+                                  >
+                                    {copiedKey === "w4b" ? "✓" : "Kopyala"}
+                                  </button>
+                                </div>
+                              </div>
+                            </li>
+                            <li>
+                              <b>Sonraki Eylemden Önce Bekle</b> (<i>Wait</i>) → <b>2 saniyə</b>
+                            </li>
+                            <li>
+                              <b>Uygulamalar → Uygulama Başlat</b> (<i>Launch Application</i>) → <b>Ayvelin</b> seçin (<i>Ayvelin ekrana qayıdan kimi növbəti müştərini avtomatik açacaq!</i>)
+                            </li>
+                          </ol>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] text-slate-500">
+                            Makronu yadda saxlayıb aktiv edin, sonra test edin:
+                          </span>
+                          <button
+                            type="button"
+                            onClick={handleSendTestBroadcast}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-800 text-white text-[10px] font-bold flex items-center gap-1 shrink-0"
+                          >
+                            <Radio className="w-3 h-3" />
+                            <span>Test Siqnalı</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Local WhatsApp App & Delay Selectors */}
+                  <div className="grid grid-cols-2 gap-2.5 text-xs">
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-500 mb-1">
+                        WhatsApp Tətbiqi
+                      </label>
+                      <select
+                        value={localTargetApp}
+                        disabled={autoRunning}
+                        onChange={(e) => setLocalTargetApp(e.target.value as LocalWhatsAppTarget)}
+                        className="w-full px-2.5 py-2 rounded-xl text-xs font-semibold bg-slate-50 dark:bg-[#1f2225] border border-slate-200 dark:border-[#2a2d31]"
+                      >
+                        <option value="auto">Avtomatik</option>
+                        <option value="whatsapp">WhatsApp</option>
+                        <option value="business">WhatsApp Business</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold text-slate-500 mb-1">
+                        Fasilə (Anti-Ban)
+                      </label>
+                      <select
+                        value={delayPreset}
+                        disabled={autoRunning}
+                        onChange={(e) =>
+                          setDelayPreset(e.target.value as "fast" | "recommended" | "safe")
+                        }
+                        className="w-full px-2.5 py-2 rounded-xl text-xs font-semibold bg-slate-50 dark:bg-[#1f2225] border border-slate-200 dark:border-[#2a2d31]"
+                      >
+                        <option value="fast">Sürətli (2–3 san)</option>
+                        <option value="recommended">Tövsiyə (3–6 san)</option>
+                        <option value="safe">Təhlükəsiz (6–9 san)</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* ENGINE B: CLOUD / QR GATEWAY */}
+              {bulkEngine === "gateway" && (
+                <div className="space-y-3">
+                  <div
+                    className={`p-3.5 rounded-2xl border space-y-2 ${
+                      gatewayReady
+                        ? "bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-800/50"
+                        : "bg-amber-50/80 dark:bg-amber-950/25 border-amber-200 dark:border-amber-800/50"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 text-xs font-extrabold">
+                        <span
+                          className={`w-2.5 h-2.5 rounded-full ${
+                            gatewayReady ? "bg-emerald-500" : "bg-amber-500 animate-pulse"
+                          }`}
+                        />
+                        <span
+                          className={
+                            gatewayReady
+                              ? "text-emerald-800 dark:text-emerald-300"
+                              : "text-amber-900 dark:text-amber-200"
+                          }
+                        >
+                          {gatewayReady
+                            ? getProviderDisplayName(gateway.provider)
+                            : "QR / Bulud API Qurulmayıb"}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab("gateway")}
+                        className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1"
+                      >
+                        <SettingsIcon className="w-3 h-3" />
+                        <span>{gatewayReady ? "Ayarlar" : "Bağlantı Qur"}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="text-xs">
+                    <label className="block text-[10px] font-bold text-slate-500 mb-1">
+                      Mesajlar Arası Fasilə (Anti-Ban)
+                    </label>
+                    <select
+                      value={delayPreset}
+                      disabled={autoRunning}
+                      onChange={(e) =>
+                        setDelayPreset(e.target.value as "fast" | "recommended" | "safe")
+                      }
+                      className="w-full px-3 py-2 rounded-xl text-xs font-semibold bg-slate-50 dark:bg-[#1f2225] border border-slate-200 dark:border-[#2a2d31]"
+                    >
+                      <option value="fast">Sürətli (2–4 saniyə)</option>
+                      <option value="recommended">Tövsiyə olunan (4–7 saniyə)</option>
+                      <option value="safe">Maksimum Təhlükəsiz (7–11 saniyə)</option>
+                    </select>
+                  </div>
+                </div>
+              )}
 
               {/* Progress */}
               <div className="space-y-1.5">
@@ -868,21 +1432,27 @@ export default function WhatsAppCenterView() {
               {autoRunning ? (
                 <button
                   type="button"
-                  onClick={handleStopAutoBulk}
+                  onClick={handleStopAnyBulk}
                   className="w-full py-3.5 px-4 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-md active:scale-95 transition-transform"
                 >
                   <Square className="w-4 h-4 fill-current" />
-                  <span>Avto-Göndərişi Dayandır</span>
+                  <span>Otomosyonu Dayandır</span>
                 </button>
               ) : remainingQueue.length > 0 ? (
                 <div className="space-y-3">
                   <button
                     type="button"
-                    onClick={handleStartAutoBulk}
+                    onClick={
+                      bulkEngine === "macrodroid" ? handleStartMacroBulk : handleStartGatewayBulk
+                    }
                     className="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-md active:scale-95 transition-transform"
                   >
                     <Zap className="w-4 h-4" />
-                    <span>Tək Tıkla Avtomatik Göndər ({remainingQueue.length} nəfər)</span>
+                    <span>
+                      {bulkEngine === "macrodroid"
+                        ? `Cihazdakı WhatsApp ilə Tək Tıkla Göndər (${remainingQueue.length})`
+                        : `API ilə Tək Tıkla Göndər (${remainingQueue.length})`}
+                    </span>
                   </button>
 
                   {nextCustomer && (
@@ -963,7 +1533,7 @@ export default function WhatsAppCenterView() {
               <div className="p-3 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-800/40 text-[11px] text-amber-800 dark:text-amber-200 leading-relaxed flex items-start gap-2">
                 <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>
-                  <b>Təhlükəsizlik:</b> QR Gateway arxa planda WhatsApp Web sessiyanızla göndərir — telefon ekranı dəyişmir, əllə Göndər basmağa ehtiyac qalmır və Google Play Protect xəbərdarlığı yaratmır.
+                  <b>Necə işləyir:</b> Ayvelin cihazdakı WhatsApp-ı açır → MacroDroid <b>Göndər</b> düyməsini basıb Ayvelin-ə qayıdır → Ayvelin avtomatik növbəti müştəriyə keçir. Heç bir kənar hesab və ya Play Protect xətası olmur.
                 </span>
               </div>
             </div>
@@ -1057,19 +1627,30 @@ export default function WhatsAppCenterView() {
               </div>
             </div>
             <div className="flex flex-col sm:flex-row gap-2.5">
-              <button
-                type="button"
-                disabled={sendingSingleAuto}
-                onClick={handleSendIndividualAuto}
-                className="flex-1 py-3 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-sm active:scale-95 transition-transform disabled:opacity-50"
-              >
-                {sendingSingleAuto ? (
-                  <RefreshCw className="w-4 h-4 animate-spin" />
-                ) : (
+              {isAndroid ? (
+                <button
+                  type="button"
+                  onClick={handleSendIndividualMacro}
+                  className="flex-1 py-3 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-sm active:scale-95 transition-transform"
+                >
                   <Zap className="w-4 h-4" />
-                )}
-                <span>{sendingSingleAuto ? "Göndərilir..." : "Tək Tıkla Avtomatik Göndər"}</span>
-              </button>
+                  <span>Cihaz WhatsApp-la Avto-Göndər</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={sendingSingleAuto}
+                  onClick={handleSendIndividualGateway}
+                  className="flex-1 py-3 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-sm active:scale-95 transition-transform disabled:opacity-50"
+                >
+                  {sendingSingleAuto ? (
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Zap className="w-4 h-4" />
+                  )}
+                  <span>{sendingSingleAuto ? "Göndərilir..." : "API ilə Avtomatik Göndər"}</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleSendIndividualManual}
@@ -1083,20 +1664,19 @@ export default function WhatsAppCenterView() {
         </div>
       )}
 
-      {/* TAB 3: GATEWAY SETUP (QR GATEWAY + META CLOUD API) */}
+      {/* TAB 3: ALTERNATIVE QR / CLOUD API GATEWAY SETUP */}
       {activeTab === "gateway" && (
         <div className="bg-white dark:bg-[#17191b] border border-slate-200/80 dark:border-[#2a2d31] rounded-3xl p-5 sm:p-6 space-y-5">
           <div className="space-y-1">
             <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
               <Plug className="w-5 h-5 text-emerald-500" />
-              <span>Avtomatik Göndəriş Bağlantısı (Göndər Düyməsi Basmadan)</span>
+              <span>Alternativ: QR / Bulud API Bağlantısı</span>
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-              Öz şəxsi WhatsApp nömrənizi QR kodla qoşmaq üçün <b>Green-API</b> (pulsuz planı var — ən asan yol) seçin, yaxud rəsmi <b>Meta Cloud API</b> daxil edin. Parametrlər Firestore buludunda saxlanılır və bütün cihazlarınızda işləyir.
+              İstəsəniz cihazdakı MacroDroid əvəzinə arxa planda (WhatsApp ekranını açmadan) göndərmək üçün Green-API, UltraMsg, Evolution API və ya Meta Cloud API qoşa bilərsiniz.
             </p>
           </div>
 
-          {/* Provider Selector */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
             {(
               [
@@ -1153,39 +1733,6 @@ export default function WhatsAppCenterView() {
             ))}
           </div>
 
-          {/* Green-API Quick Guide */}
-          {gateway.provider === "green_api" && (
-            <div className="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/50 space-y-2 text-xs text-emerald-900 dark:text-emerald-200">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <span className="font-extrabold flex items-center gap-1.5">
-                  <QrCode className="w-4 h-4" />
-                  <span>1 Dəqiqəyə Şəxsi WhatsApp-ı QR Kodla Qoşun (Pulsuz):</span>
-                </span>
-                <a
-                  href="https://console.green-api.com/"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-bold text-[11px] inline-flex items-center gap-1"
-                >
-                  <span>green-api.com aç</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
-              </div>
-              <ol className="list-decimal pl-5 space-y-1 text-[11px] leading-relaxed">
-                <li>
-                  <b>console.green-api.com</b> saytında pulsuz qeydiyyatdan keçin və <b>"Create an instance" → Developer (Free)</b> seçin.
-                </li>
-                <li>
-                  Açılan səhifədə <b>QR kodu</b> öz WhatsApp tətbiqinizdən (<i>Qoşulmuş Cihazlar / Linked Devices</i>) skan edin.
-                </li>
-                <li>
-                  Həmin səhifədəki <b>apiUrl</b>, <b>idInstance</b> və <b>apiTokenInstance</b> kodlarını aşağıya yapışdırıb <b>Yadda Saxla</b> basın!
-                </li>
-              </ol>
-            </div>
-          )}
-
-          {/* Dynamic Provider Form */}
           <form onSubmit={handleSaveGateway} className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
             {gateway.provider === "green_api" && (
               <>
@@ -1302,9 +1849,7 @@ export default function WhatsAppCenterView() {
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[10px] font-bold uppercase text-slate-500">
-                    API Key
-                  </label>
+                  <label className="text-[10px] font-bold uppercase text-slate-500">API Key</label>
                   <div className="relative flex items-center">
                     <input
                       type={showSecret ? "text" : "password"}

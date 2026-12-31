@@ -45,10 +45,11 @@
         </provider>
     </application>
 
-    <!-- Package visibility queries for WhatsApp & WhatsApp Business (Android 11+) -->
+    <!-- Package visibility queries for WhatsApp, WhatsApp Business & MacroDroid (Android 11+) -->
     <queries>
         <package android:name="com.whatsapp" />
         <package android:name="com.whatsapp.w4b" />
+        <package android:name="com.arlosoft.macrodroid" />
     </queries>
 
     <!-- Permissions -->
