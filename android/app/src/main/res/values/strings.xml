@@ -4,4 +4,6 @@
     <string name="title_activity_main">Ayvelin Hesabat</string>
     <string name="package_name">com.ayvelin.hesabat</string>
     <string name="custom_url_scheme">com.ayvelin.hesabat</string>
+    <string name="whatsapp_accessibility_label">Ayvelin Avto-Göndərici</string>
+    <string name="whatsapp_accessibility_description">Ayvelin Hesabat tətbiqindən toplu WhatsApp mesajları başladıldıqda WhatsApp-da Göndər düyməsini avtomatik sıxmaq üçün istifadə olunur. Normal istifadədə aktiv olmur.</string>
 </resources>

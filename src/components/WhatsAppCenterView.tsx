@@ -1,5 +1,6 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect, useCallback } from "react";
 import { Capacitor, CapacitorHttp } from "@capacitor/core";
+import { App as CapApp } from "@capacitor/app";
 import {
   MessageCircle,
   Users,
@@ -17,11 +18,28 @@ import {
   Eye,
   EyeOff,
   RefreshCw,
+  Zap,
+  Square,
+  Settings,
+  Smartphone,
+  AlertCircle,
 } from "lucide-react";
 import { useData } from "../context/DataContext";
 import { Customer } from "../types";
 import { toWhatsAppPhone } from "../utils/whatsappHelper";
 import { exportTextFile } from "../utils/nativeExport";
+import {
+  WhatsAppAutoEvent,
+  WhatsAppAutoStatus,
+  WhatsAppTargetApp,
+  getWhatsAppAutoSenderStatus,
+  isAndroidAutoSenderSupported,
+  openAndroidAccessibilitySettings,
+  openAndroidAppInfoSettings,
+  startWhatsAppAutoBulkSend,
+  stopWhatsAppAutoBulkSend,
+  subscribeWhatsAppAutoStatus,
+} from "../utils/whatsappAutoSender";
 
 type AudienceSegment = "all" | "vip" | "sleeping" | "pending" | "custom";
 
@@ -109,7 +127,119 @@ export default function WhatsAppCenterView() {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkMessage, setBulkMessage] = useState(DEFAULT_TEMPLATES[0].text);
   const [sentIds, setSentIds] = useState<Set<string>>(new Set());
+  const [failedIds, setFailedIds] = useState<Set<string>>(new Set());
   const [skippedIds, setSkippedIds] = useState<Set<string>>(new Set());
+
+  // --- ANDROID 1-CLICK AUTO-SENDER STATE ---
+  const isAndroidNative = isAndroidAutoSenderSupported();
+  const [autoStatus, setAutoStatus] = useState<WhatsAppAutoStatus>({
+    available: false,
+    accessibilityEnabled: false,
+    serviceBound: false,
+    whatsappInstalled: false,
+    businessInstalled: false,
+    running: false,
+    currentIndex: 0,
+    total: 0,
+    sentCount: 0,
+    failedCount: 0,
+  });
+  const [delayPreset, setDelayPreset] = useState<"fast" | "recommended" | "safe">("recommended");
+  const [targetApp, setTargetApp] = useState<WhatsAppTargetApp>("auto");
+  const [autoRunning, setAutoRunning] = useState(false);
+  const [autoCurrentLabel, setAutoCurrentLabel] = useState("");
+  const [autoLogs, setAutoLogs] = useState<{ name: string; phone: string; ok: boolean; detail: string }[]>([]);
+  const [showAndroidGuide, setShowAndroidGuide] = useState(false);
+
+  const refreshAutoSenderStatus = useCallback(async () => {
+    const st = await getWhatsAppAutoSenderStatus();
+    setAutoStatus(st);
+    setAutoRunning(st.running);
+  }, []);
+
+  useEffect(() => {
+    refreshAutoSenderStatus();
+    if (!isAndroidNative) return;
+
+    let appStateHandle: { remove: () => Promise<void> } | null = null;
+    let statusHandle: { remove: () => Promise<void> } | null = null;
+
+    CapApp.addListener("appStateChange", ({ isActive }) => {
+      if (isActive) {
+        refreshAutoSenderStatus();
+      }
+    }).then((h) => {
+      appStateHandle = h;
+    });
+
+    const onFocus = () => refreshAutoSenderStatus();
+    window.addEventListener("focus", onFocus);
+
+    subscribeWhatsAppAutoStatus((ev: WhatsAppAutoEvent) => {
+      if (ev.eventType === "started" || ev.eventType === "opening") {
+        setAutoRunning(true);
+        setAutoCurrentLabel(
+          ev.itemName ? `${ev.index + 1}/${ev.total}: ${ev.itemName} (+${ev.itemPhone || ""})` : ev.detail
+        );
+      } else if (ev.eventType === "itemSent") {
+        if (ev.itemId) {
+          setSentIds((prev) => new Set(prev).add(ev.itemId!));
+        }
+        setAutoLogs((prev) =>
+          [
+            {
+              name: ev.itemName || "Müştəri",
+              phone: ev.itemPhone ? `+${ev.itemPhone}` : "",
+              ok: true,
+              detail: ev.detail || "Göndərildi ✓",
+            },
+            ...prev,
+          ].slice(0, 80)
+        );
+      } else if (ev.eventType === "itemFailed") {
+        if (ev.itemId) {
+          setFailedIds((prev) => new Set(prev).add(ev.itemId!));
+        }
+        setAutoLogs((prev) =>
+          [
+            {
+              name: ev.itemName || "Müştəri",
+              phone: ev.itemPhone ? `+${ev.itemPhone}` : "",
+              ok: false,
+              detail: ev.detail || "Göndərilmədi",
+            },
+            ...prev,
+          ].slice(0, 80)
+        );
+      } else if (ev.eventType === "completed") {
+        setAutoRunning(false);
+        setAutoCurrentLabel("");
+        refreshAutoSenderStatus();
+        addToast({
+          type: ev.failedCount === 0 ? "success" : "warning",
+          title: "Avtomatik Göndəriş Tamamlandı",
+          content: `Göndərildi: ${ev.sentCount}, Uğursuz: ${ev.failedCount} (Cəmi: ${ev.total})`,
+        });
+      } else if (ev.eventType === "stopped") {
+        setAutoRunning(false);
+        setAutoCurrentLabel("");
+        refreshAutoSenderStatus();
+        addToast({
+          type: "info",
+          title: "Otomosyon Dayandırıldı",
+          content: `Dayandırılana qədər ${ev.sentCount} mesaj göndərildi.`,
+        });
+      }
+    }).then((h) => {
+      statusHandle = h;
+    });
+
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      appStateHandle?.remove().catch(() => {});
+      statusHandle?.remove().catch(() => {});
+    };
+  }, [isAndroidNative, refreshAutoSenderStatus]);
 
   // --- META CLOUD API MODE ---
   const [waConfig, setWaConfig] = useState<WaCloudConfig>(() => loadWaCloudConfig());
@@ -183,8 +313,8 @@ export default function WhatsAppCenterView() {
   }, [segment, segmentCustomers, selectedIds]);
 
   const remainingQueue = useMemo(
-    () => bulkTargets.filter((c) => !sentIds.has(c.id) && !skippedIds.has(c.id)),
-    [bulkTargets, sentIds, skippedIds]
+    () => bulkTargets.filter((c) => !sentIds.has(c.id) && !failedIds.has(c.id) && !skippedIds.has(c.id)),
+    [bulkTargets, sentIds, failedIds, skippedIds]
   );
 
   const nextCustomer = remainingQueue[0] || null;
@@ -228,6 +358,122 @@ export default function WhatsAppCenterView() {
     window.open(`https://wa.me/${phone}?text=${encodeURIComponent(text)}`, "_blank", "noopener,noreferrer");
   };
 
+  const handleSendIndividualAuto = async () => {
+    const targetPhoneRaw = selectedSingleCustomer ? selectedSingleCustomer.phone : customPhone;
+    const phone = toWhatsAppPhone(targetPhoneRaw);
+    if (!phone) {
+      addToast({
+        type: "warning",
+        title: "Telefon Nömrəsi",
+        content: "Zəhmət olmasa müştəri seçin və ya düzgün mobil nömrə daxil edin.",
+      });
+      return;
+    }
+    if (!singleMessage.trim()) {
+      addToast({ type: "warning", title: "Mesaj Boşdur", content: "Göndəriləcək mətni yazın." });
+      return;
+    }
+    try {
+      await startWhatsAppAutoBulkSend({
+        items: [
+          {
+            id: selectedSingleCustomer?.id || `single_${Date.now()}`,
+            name: selectedSingleCustomer?.name || `+${phone}`,
+            phone,
+            message: formatPersonalMessage(singleMessage, selectedSingleCustomer),
+          },
+        ],
+        minDelaySec: 3,
+        maxDelaySec: 4,
+        targetApp,
+      });
+    } catch (err: any) {
+      addToast({
+        type: "error",
+        title: "Avto-Göndərmə Xətası",
+        content: err?.message || "Avtomatik göndərmə başlamadı.",
+      });
+    }
+  };
+
+  // --- Android 1-Click Bulk Auto-Sender handlers ---
+  const handleStartAutoBulkCampaign = async () => {
+    if (!isAndroidNative) {
+      addToast({
+        type: "info",
+        title: "Android APK Özəlliyi",
+        content: "1-klik WhatsApp otomosyonu Ayvelin Android tətbiqində işləyir. Vebdə Meta Cloud API istifadə edə bilərsiniz.",
+      });
+      return;
+    }
+    if (!autoStatus.accessibilityEnabled) {
+      setShowAndroidGuide(true);
+      addToast({
+        type: "warning",
+        title: "Əlçatanlıq İcazəsi Lazımdır",
+        content: "Aşağıdakı 2 addımlı təlimatla 'Ayvelin Avto-Göndərici' icazəsini bir dəfə aktivləşdirin.",
+      });
+      return;
+    }
+    if (remainingQueue.length === 0) {
+      addToast({
+        type: "warning",
+        title: "Növbə Boşdur",
+        content: "Göndəriləcək müştəri qalmayıb. Yenidən başlamaq üçün 'Sıfırla' düyməsinə basın.",
+      });
+      return;
+    }
+    if (!bulkMessage.trim()) {
+      addToast({ type: "warning", title: "Mesaj Boşdur", content: "Zəhmət olmasa mesaj mətni yazın." });
+      return;
+    }
+
+    const items = remainingQueue
+      .map((c) => ({
+        id: c.id,
+        name: c.name || "Müştəri",
+        phone: toWhatsAppPhone(c.phone),
+        message: formatPersonalMessage(bulkMessage, c),
+      }))
+      .filter((x) => Boolean(x.phone));
+
+    if (items.length === 0) {
+      addToast({ type: "warning", title: "Nömrə Tapılmadı", content: "Düzgün WhatsApp nömrəsi olan müştəri yoxdur." });
+      return;
+    }
+
+    const delayRange =
+      delayPreset === "fast"
+        ? { min: 3, max: 5 }
+        : delayPreset === "safe"
+        ? { min: 8, max: 12 }
+        : { min: 5, max: 8 };
+
+    try {
+      setAutoLogs([]);
+      setAutoRunning(true);
+      await startWhatsAppAutoBulkSend({
+        items,
+        minDelaySec: delayRange.min,
+        maxDelaySec: delayRange.max,
+        targetApp,
+      });
+    } catch (err: any) {
+      setAutoRunning(false);
+      addToast({
+        type: "error",
+        title: "Otomosyon Başlamadı",
+        content: err?.message || "Naməlum xəta baş verdi.",
+      });
+    }
+  };
+
+  const handleStopAutoBulkCampaign = async () => {
+    await stopWhatsAppAutoBulkSend();
+    setAutoRunning(false);
+    setAutoCurrentLabel("");
+  };
+
   // --- Bulk Smart Queue handlers ---
   const handleSendNextInQueue = () => {
     if (!nextCustomer) return;
@@ -248,7 +494,9 @@ export default function WhatsAppCenterView() {
 
   const handleResetQueue = () => {
     setSentIds(new Set());
+    setFailedIds(new Set());
     setSkippedIds(new Set());
+    setAutoLogs([]);
   };
 
   const handleToggleSelectCustomer = (id: string) => {
@@ -391,7 +639,7 @@ export default function WhatsAppCenterView() {
 
   const progressPct =
     bulkTargets.length > 0
-      ? Math.round(((sentIds.size + skippedIds.size) / bulkTargets.length) * 100)
+      ? Math.round(((sentIds.size + failedIds.size + skippedIds.size) / bulkTargets.length) * 100)
       : 0;
 
   return (
@@ -401,13 +649,13 @@ export default function WhatsAppCenterView() {
         <div className="space-y-1.5">
           <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/20 text-lime text-[11px] font-bold">
             <MessageCircle className="w-3.5 h-3.5" />
-            <span>Fərdi & Toplu WhatsApp Mesaj Mərkəzi</span>
+            <span>Fərdi & Toplu WhatsApp Avto-Göndərici</span>
           </div>
           <h1 className="text-xl sm:text-2xl font-bold text-white">
-            WhatsApp Müştəri Əlaqə & Kampaniya Paneli
+            WhatsApp Müştəri Əlaqə & 1-Klik Otomosyon Paneli
           </h1>
           <p className="text-xs text-slate-300 max-w-2xl leading-relaxed">
-            Müştərilərə fərdi mesajlar göndərin, seqmentlərə (VIP, yatmış, gözləyən) görə bloklanma riski olmadan ağıllı növbəli toplu kampaniya aparın və ya rəsmi Meta WhatsApp Cloud API ilə tam avtomatik göndəriş edin.
+            Android cihazınızda tək tıkla seçilmiş bütün müştərilərə WhatsApp mesajlarını sıra ilə özü avtomatik göndərir (göndər düyməsini sizin əvəzinizə sıxır), və ya rəsmi Meta Cloud API üzərindən kütləvi kampaniya aparır.
           </p>
         </div>
         <div className="text-right shrink-0">
@@ -427,8 +675,8 @@ export default function WhatsAppCenterView() {
               : "bg-white dark:bg-[#17191b] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-[#2a2d31]"
           }`}
         >
-          <Users className="w-4 h-4" />
-          <span>Toplu Mesaj (Ağıllı Növbə)</span>
+          <Zap className="w-4 h-4" />
+          <span>Toplu Mesaj (1-Klik Otomosyon)</span>
         </button>
 
         <button
@@ -454,11 +702,11 @@ export default function WhatsAppCenterView() {
           }`}
         >
           <Cloud className="w-4 h-4" />
-          <span>Meta Cloud API (Avtomatik)</span>
+          <span>Meta Cloud API</span>
         </button>
       </div>
 
-      {/* TAB 1: BULK SMART QUEUE */}
+      {/* TAB 1: BULK AUTO-SENDER & SMART QUEUE */}
       {activeTab === "bulk" && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           {/* Left: Audience & Message Composer */}
@@ -526,6 +774,7 @@ export default function WhatsAppCenterView() {
                   segmentCustomers.slice(0, 100).map((c) => {
                     const isChecked = segment === "custom" ? selectedIds.has(c.id) : selectedIds.size === 0 || selectedIds.has(c.id);
                     const isDone = sentIds.has(c.id);
+                    const isFailed = failedIds.has(c.id);
                     return (
                       <label
                         key={c.id}
@@ -555,11 +804,15 @@ export default function WhatsAppCenterView() {
                             </div>
                           </div>
                         </div>
-                        {isDone && (
+                        {isDone ? (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 shrink-0">
                             ✓ Göndərildi
                           </span>
-                        )}
+                        ) : isFailed ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 shrink-0">
+                            ✗ Tapılmadı
+                          </span>
+                        ) : null}
                       </label>
                     );
                   })
@@ -601,29 +854,171 @@ export default function WhatsAppCenterView() {
             </div>
           </div>
 
-          {/* Right: Live Sending Queue Runner */}
+          {/* Right: 1-Click Auto-Sender & Queue Runner */}
           <div className="lg:col-span-5 space-y-4">
             <div className="bg-white dark:bg-[#17191b] border border-slate-200/80 dark:border-[#2a2d31] rounded-3xl p-5 space-y-4 sticky top-4">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                  <Sparkles className="w-4 h-4 text-emerald-500" />
-                  <span>3. Növbəli Göndəriş Pultu</span>
+                  <Zap className="w-4 h-4 text-emerald-500" />
+                  <span>3. Tək Tıkla Avto-Göndəriş</span>
                 </h3>
                 <button
                   type="button"
                   onClick={handleResetQueue}
-                  className="text-[11px] font-bold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 flex items-center gap-1"
+                  disabled={autoRunning}
+                  className="text-[11px] font-bold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 flex items-center gap-1 disabled:opacity-40"
                 >
                   <RotateCcw className="w-3 h-3" />
                   <span>Sıfırla</span>
                 </button>
               </div>
 
+              {/* Android Auto-Sender Status & Setup Card */}
+              {isAndroidNative ? (
+                <div
+                  className={`p-3.5 rounded-2xl border space-y-2.5 ${
+                    autoStatus.accessibilityEnabled
+                      ? "bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-800/50"
+                      : "bg-amber-50/80 dark:bg-amber-950/25 border-amber-200 dark:border-amber-800/50"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-extrabold">
+                      <span
+                        className={`w-2.5 h-2.5 rounded-full ${
+                          autoStatus.accessibilityEnabled ? "bg-emerald-500" : "bg-amber-500 animate-pulse"
+                        }`}
+                      />
+                      <span
+                        className={
+                          autoStatus.accessibilityEnabled
+                            ? "text-emerald-800 dark:text-emerald-300"
+                            : "text-amber-900 dark:text-amber-200"
+                        }
+                      >
+                        {autoStatus.accessibilityEnabled
+                          ? "Avto-Göndərici Aktivdir"
+                          : "1 Dəfəlik İcazə Lazımdır"}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={refreshAutoSenderStatus}
+                      className="text-[10px] font-bold px-2 py-1 rounded-lg bg-white/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center gap-1"
+                    >
+                      <RefreshCw className="w-3 h-3" /> Yenilə
+                    </button>
+                  </div>
+
+                  {!autoStatus.accessibilityEnabled || showAndroidGuide ? (
+                    <div className="space-y-2 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
+                      <p>
+                        WhatsApp-da <b>Göndər</b> düyməsini proqramın özü basması üçün Android-də 1 dəfə icazə verin:
+                      </p>
+                      <ol className="list-decimal pl-4 space-y-1">
+                        <li>
+                          <b>Android 13+ telefonlarda:</b> Əvvəlcə <i>"Tətbiq Məlumatı"</i> düyməsinə basın → yuxarı sağ <b>3 nöqtə (⋮)</b> → <b>"Məhdudlaşdırılmış parametrlərə icazə ver"</b> seçin.
+                        </li>
+                        <li>
+                          Sonra <i>"Əlçatanlıq İcazəsini Aç"</i> basın → <b>Quraşdırılmış tətbiqlər</b> → <b>Ayvelin Avto-Göndərici</b> → <b>Aktiv</b> edin.
+                        </li>
+                      </ol>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={openAndroidAppInfoSettings}
+                          className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 font-bold text-[11px] flex items-center justify-center gap-1.5"
+                        >
+                          <Smartphone className="w-3.5 h-3.5" />
+                          <span>1. Tətbiq Məlumatı</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={openAndroidAccessibilitySettings}
+                          className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold text-[11px] flex items-center justify-center gap-1.5"
+                        >
+                          <Settings className="w-3.5 h-3.5" />
+                          <span>2. Əlçatanlıq İcazəsi</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-700 dark:text-emerald-300">
+                      <span>
+                        {autoStatus.whatsappInstalled && autoStatus.businessInstalled
+                          ? "WhatsApp & WhatsApp Business hazırdır"
+                          : autoStatus.businessInstalled
+                          ? "WhatsApp Business hazırdır"
+                          : autoStatus.whatsappInstalled
+                          ? "WhatsApp hazırdır"
+                          : "WhatsApp tətbiqi tapılmadı"}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowAndroidGuide((v) => !v)}
+                        className="underline text-[10px] font-bold"
+                      >
+                        Ayarlar
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="p-3 rounded-2xl bg-slate-50 dark:bg-[#1f2225] border border-slate-200/70 dark:border-[#2a2d31] text-[11px] text-slate-600 dark:text-slate-300 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                  <span>
+                    <b>1-Klik Otomosyon</b> Ayvelin Android tətbiqində (APK) aktivdir. Telefonunuzdan proqramı açdıqda göndər düyməsini özü sıra ilə sıxacaq.
+                  </span>
+                </div>
+              )}
+
+              {/* Automation Controls (Delay & Target App) */}
+              {isAndroidNative && (
+                <div className="grid grid-cols-2 gap-2.5 text-xs">
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 mb-1">
+                      Fasilə (Anti-Ban)
+                    </label>
+                    <select
+                      value={delayPreset}
+                      disabled={autoRunning}
+                      onChange={(e) => setDelayPreset(e.target.value as "fast" | "recommended" | "safe")}
+                      className="w-full px-2.5 py-2 rounded-xl text-xs font-semibold bg-slate-50 dark:bg-[#1f2225] border border-slate-200 dark:border-[#2a2d31]"
+                    >
+                      <option value="fast">Sürətli (3–5 san)</option>
+                      <option value="recommended">Tövsiyə (5–8 san)</option>
+                      <option value="safe">Maks. Təhlükəsiz (8–12 san)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-slate-500 mb-1">
+                      WhatsApp Tətbiqi
+                    </label>
+                    <select
+                      value={targetApp}
+                      disabled={autoRunning}
+                      onChange={(e) => setTargetApp(e.target.value as WhatsAppTargetApp)}
+                      className="w-full px-2.5 py-2 rounded-xl text-xs font-semibold bg-slate-50 dark:bg-[#1f2225] border border-slate-200 dark:border-[#2a2d31]"
+                    >
+                      <option value="auto">Avtomatik</option>
+                      <option value="whatsapp">WhatsApp</option>
+                      <option value="business">WhatsApp Business</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+
               {/* Progress */}
               <div className="space-y-1.5">
                 <div className="flex justify-between text-xs font-bold">
                   <span className="text-slate-600 dark:text-slate-300">
-                    Göndərildi: <b className="text-emerald-600">{sentIds.size}</b> / {bulkTargets.length}
+                    Göndərildi: <b className="text-emerald-600">{sentIds.size}</b>
+                    {failedIds.size > 0 && (
+                      <>
+                        {" "}• Xəta: <b className="text-rose-500">{failedIds.size}</b>
+                      </>
+                    )}{" "}
+                    / {bulkTargets.length}
                   </span>
                   <span className="font-mono text-slate-500">{progressPct}%</span>
                 </div>
@@ -633,45 +1028,71 @@ export default function WhatsAppCenterView() {
                     style={{ width: `${progressPct}%` }}
                   />
                 </div>
+                {autoRunning && autoCurrentLabel && (
+                  <div className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5 pt-0.5">
+                    <RefreshCw className="w-3 h-3 animate-spin shrink-0" />
+                    <span className="truncate">{autoCurrentLabel}</span>
+                  </div>
+                )}
               </div>
 
-              {nextCustomer ? (
+              {/* Primary 1-Click Auto-Send CTA or Stop Button */}
+              {autoRunning ? (
+                <button
+                  type="button"
+                  onClick={handleStopAutoBulkCampaign}
+                  className="w-full py-3.5 px-4 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-md active:scale-95 transition-transform"
+                >
+                  <Square className="w-4 h-4 fill-current" />
+                  <span>Otomosyonu Dayandır</span>
+                </button>
+              ) : remainingQueue.length > 0 ? (
                 <div className="space-y-3">
-                  <div className="p-3.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-800/40 space-y-1">
-                    <div className="text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-400">
-                      Növbəti Müştəri ({remainingQueue.length} qalıb)
-                    </div>
-                    <div className="text-sm font-extrabold text-slate-900 dark:text-slate-100">
-                      {nextCustomer.name}
-                    </div>
-                    <div className="text-xs font-mono text-slate-600 dark:text-slate-300">
-                      +{toWhatsAppPhone(nextCustomer.phone)}
-                    </div>
-                  </div>
-
-                  {/* Live Preview */}
-                  <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-[#1f2225] border border-slate-200/60 dark:border-[#2a2d31] text-xs text-slate-700 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
-                    {formatPersonalMessage(bulkMessage, nextCustomer)}
-                  </div>
-
-                  <div className="flex gap-2">
+                  {isAndroidNative && (
                     <button
                       type="button"
-                      onClick={handleSendNextInQueue}
-                      className="flex-1 py-3 px-4 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm active:scale-95 transition-transform"
+                      onClick={handleStartAutoBulkCampaign}
+                      className="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-md active:scale-95 transition-transform"
                     >
-                      <Send className="w-4 h-4" />
-                      <span>WhatsApp-da Aç & Növbətiyə Keç</span>
+                      <Zap className="w-4 h-4" />
+                      <span>Tək Tıkla Avtomatik Göndər ({remainingQueue.length} nəfər)</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={handleSkipNextInQueue}
-                      title="Bu müştərini ötür"
-                      className="px-3.5 py-3 rounded-2xl bg-slate-100 dark:bg-[#25282c] text-slate-600 dark:text-slate-300 font-bold text-xs flex items-center gap-1"
-                    >
-                      <SkipForward className="w-4 h-4" />
-                    </button>
-                  </div>
+                  )}
+
+                  {nextCustomer && (
+                    <>
+                      <div className="p-3 rounded-2xl bg-slate-50 dark:bg-[#1f2225] border border-slate-200/70 dark:border-[#2a2d31] space-y-1">
+                        <div className="text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-400">
+                          Növbəti Müştəri ({remainingQueue.length} qalıb)
+                        </div>
+                        <div className="text-xs font-extrabold text-slate-900 dark:text-slate-100">
+                          {nextCustomer.name} — <span className="font-mono font-normal">+{toWhatsAppPhone(nextCustomer.phone)}</span>
+                        </div>
+                        <div className="text-[11px] text-slate-600 dark:text-slate-300 whitespace-pre-wrap leading-relaxed pt-1 border-t border-slate-200/60 dark:border-[#2a2d31] line-clamp-4">
+                          {formatPersonalMessage(bulkMessage, nextCustomer)}
+                        </div>
+                      </div>
+
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={handleSendNextInQueue}
+                          className="flex-1 py-2.5 px-3 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-[#25282c] dark:hover:bg-[#2f3338] text-slate-700 dark:text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>Tək-tək Əllə Aç</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSkipNextInQueue}
+                          title="Bu müştərini ötür"
+                          className="px-3.5 py-2.5 rounded-2xl bg-slate-100 dark:bg-[#25282c] text-slate-600 dark:text-slate-300 font-bold text-xs flex items-center gap-1"
+                        >
+                          <SkipForward className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
               ) : (
                 <div className="p-6 text-center space-y-2 bg-slate-50 dark:bg-[#1f2225] rounded-2xl">
@@ -682,15 +1103,34 @@ export default function WhatsAppCenterView() {
                   <p className="text-[11px] text-slate-500">
                     {bulkTargets.length === 0
                       ? "Soldan seqment və ya müştəri seçin."
-                      : `${sentIds.size} müştəriyə WhatsApp açıldı, ${skippedIds.size} ötürüldü.`}
+                      : `${sentIds.size} göndərildi, ${failedIds.size} uğursuz, ${skippedIds.size} ötürüldü.`}
                   </p>
+                </div>
+              )}
+
+              {/* Live Automation Log */}
+              {autoLogs.length > 0 && (
+                <div className="p-3 rounded-2xl bg-slate-50 dark:bg-[#1f2225] border border-slate-200/70 dark:border-[#2a2d31] space-y-1.5">
+                  <div className="text-[10px] font-bold uppercase text-slate-400">
+                    Canlı Göndəriş Jurnalı ({autoLogs.length})
+                  </div>
+                  <div className="max-h-40 overflow-y-auto space-y-1 text-[11px] font-mono">
+                    {autoLogs.map((l, idx) => (
+                      <div
+                        key={idx}
+                        className={l.ok ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}
+                      >
+                        {l.ok ? "✓" : "✗"} {l.name} ({l.phone}) — {l.detail}
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
 
               <div className="p-3 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-800/40 text-[11px] text-amber-800 dark:text-amber-200 leading-relaxed flex items-start gap-2">
                 <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>
-                  <b>Bloklanmamaq üçün:</b> Növbəli göndəriş rəsmi WhatsApp tətbiqinizdən təbii şəkildə göndərdiyi üçün nömrənizin bloklanma riskini minimuma endirir.
+                  <b>Bloklanmamaq üçün:</b> Mesajlar arasında 5–8 saniyəlik təsadüfi fasilə istifadə edin və eyni gündə çox sayda naməlum nömrəyə spam mesaj göndərməyin.
                 </span>
               </div>
             </div>
@@ -779,14 +1219,26 @@ export default function WhatsAppCenterView() {
                 {formatPersonalMessage(singleMessage, selectedSingleCustomer)}
               </div>
             </div>
-            <button
-              type="button"
-              onClick={handleSendIndividual}
-              className="w-full py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm active:scale-95 transition-transform"
-            >
-              <MessageCircle className="w-4 h-4" />
-              <span>WhatsApp-da Fərdi Mesaj Göndər</span>
-            </button>
+            <div className="flex flex-col sm:flex-row gap-2.5">
+              {isAndroidNative && autoStatus.accessibilityEnabled && (
+                <button
+                  type="button"
+                  onClick={handleSendIndividualAuto}
+                  className="flex-1 py-3 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-sm active:scale-95 transition-transform"
+                >
+                  <Zap className="w-4 h-4" />
+                  <span>Tək Tıkla Avtomatik Göndər</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleSendIndividual}
+                className="flex-1 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm active:scale-95 transition-transform"
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>WhatsApp-da Aç</span>
+              </button>
+            </div>
           </div>
         </div>
       )}
