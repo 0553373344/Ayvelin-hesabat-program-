@@ -1,9 +1,6 @@
-import React, { useState, useMemo, useEffect, useCallback } from "react";
-import { Capacitor, CapacitorHttp } from "@capacitor/core";
-import { App as CapApp } from "@capacitor/app";
+import React, { useState, useMemo, useEffect, useRef } from "react";
 import {
   MessageCircle,
-  Users,
   User,
   Send,
   Search,
@@ -13,33 +10,30 @@ import {
   RotateCcw,
   Download,
   Cloud,
-  Sparkles,
   ShieldAlert,
   Eye,
   EyeOff,
   RefreshCw,
   Zap,
   Square,
-  Settings,
-  Smartphone,
-  AlertCircle,
+  Settings as SettingsIcon,
+  Save,
+  ExternalLink,
+  Plug,
+  QrCode,
 } from "lucide-react";
 import { useData } from "../context/DataContext";
-import { Customer } from "../types";
+import { Customer, WhatsAppGatewayConfig } from "../types";
 import { toWhatsAppPhone } from "../utils/whatsappHelper";
 import { exportTextFile } from "../utils/nativeExport";
 import {
-  WhatsAppAutoEvent,
-  WhatsAppAutoStatus,
-  WhatsAppTargetApp,
-  getWhatsAppAutoSenderStatus,
-  isAndroidAutoSenderSupported,
-  openAndroidAccessibilitySettings,
-  openAndroidAppInfoSettings,
-  startWhatsAppAutoBulkSend,
-  stopWhatsAppAutoBulkSend,
-  subscribeWhatsAppAutoStatus,
-} from "../utils/whatsappAutoSender";
+  DEFAULT_WHATSAPP_GATEWAY,
+  GatewayTestResult,
+  getProviderDisplayName,
+  isGatewayConfigured,
+  sendWhatsAppViaGateway,
+  testWhatsAppGateway,
+} from "../utils/whatsappGatewayService";
 
 type AudienceSegment = "all" | "vip" | "sleeping" | "pending" | "custom";
 
@@ -77,51 +71,69 @@ const DEFAULT_TEMPLATES: MessageTemplate[] = [
   },
 ];
 
-const WA_API_STORAGE_KEY = "ayvelin_wa_cloud_api_v1";
+const WA_GATEWAY_LOCAL_KEY = "ayvelin_wa_gateway_v2";
 
-interface WaCloudConfig {
-  phoneNumberId: string;
-  accessToken: string;
-  templateName: string;
-  languageCode: string;
-}
-
-function loadWaCloudConfig(): WaCloudConfig {
+function loadInitialGateway(fromSettings?: WhatsAppGatewayConfig): WhatsAppGatewayConfig {
+  if (fromSettings && fromSettings.provider) {
+    return { ...DEFAULT_WHATSAPP_GATEWAY, ...fromSettings };
+  }
   try {
-    const raw = localStorage.getItem(WA_API_STORAGE_KEY);
+    const raw = localStorage.getItem(WA_GATEWAY_LOCAL_KEY);
     if (raw) {
-      return {
-        phoneNumberId: "",
-        accessToken: "",
-        templateName: "hello_world",
-        languageCode: "az",
-        ...JSON.parse(raw),
-      };
+      return { ...DEFAULT_WHATSAPP_GATEWAY, ...JSON.parse(raw) };
+    }
+    // Migrate legacy v1 Meta Cloud config if present
+    const legacy = localStorage.getItem("ayvelin_wa_cloud_api_v1");
+    if (legacy) {
+      const parsed = JSON.parse(legacy);
+      if (parsed?.phoneNumberId || parsed?.accessToken) {
+        return {
+          ...DEFAULT_WHATSAPP_GATEWAY,
+          provider: "meta_cloud",
+          metaPhoneNumberId: parsed.phoneNumberId || "",
+          metaAccessToken: parsed.accessToken || "",
+          metaTemplateName: parsed.templateName || "hello_world",
+          metaLanguageCode: parsed.languageCode || "az",
+        };
+      }
     }
   } catch {
     // ignore
   }
-  return {
-    phoneNumberId: "",
-    accessToken: "",
-    templateName: "hello_world",
-    languageCode: "az",
-  };
+  return { ...DEFAULT_WHATSAPP_GATEWAY };
 }
 
 export default function WhatsAppCenterView() {
-  const { customers, sales, settings, addToast } = useData();
+  const { customers, sales, settings, saveSettings, addToast } = useData();
   const businessName = settings.businessName || "Ayvelin";
 
-  const [activeTab, setActiveTab] = useState<"individual" | "bulk" | "cloud_api">("bulk");
+  const [activeTab, setActiveTab] = useState<"bulk" | "individual" | "gateway">("bulk");
+
+  // --- GATEWAY CONFIG (synced via Firestore settings.whatsappGateway + localStorage cache) ---
+  const [gateway, setGateway] = useState<WhatsAppGatewayConfig>(() =>
+    loadInitialGateway(settings.whatsappGateway)
+  );
+  const [showSecret, setShowSecret] = useState(false);
+  const [savingGateway, setSavingGateway] = useState(false);
+  const [testingGateway, setTestingGateway] = useState(false);
+  const [testResult, setTestResult] = useState<GatewayTestResult | null>(null);
+
+  useEffect(() => {
+    if (settings.whatsappGateway?.provider) {
+      setGateway({ ...DEFAULT_WHATSAPP_GATEWAY, ...settings.whatsappGateway });
+    }
+  }, [settings.whatsappGateway]);
+
+  const gatewayReady = isGatewayConfigured(gateway);
 
   // --- INDIVIDUAL MODE ---
   const [singleSearch, setSingleSearch] = useState("");
   const [selectedSingleCustomerId, setSelectedSingleCustomerId] = useState<string>("");
   const [customPhone, setCustomPhone] = useState("");
   const [singleMessage, setSingleMessage] = useState(DEFAULT_TEMPLATES[0].text);
+  const [sendingSingleAuto, setSendingSingleAuto] = useState(false);
 
-  // --- BULK QUEUE MODE ---
+  // --- BULK AUTO-SENDER & QUEUE MODE ---
   const [segment, setSegment] = useState<AudienceSegment>("vip");
   const [bulkSearch, setBulkSearch] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -130,123 +142,19 @@ export default function WhatsAppCenterView() {
   const [failedIds, setFailedIds] = useState<Set<string>>(new Set());
   const [skippedIds, setSkippedIds] = useState<Set<string>>(new Set());
 
-  // --- ANDROID 1-CLICK AUTO-SENDER STATE ---
-  const isAndroidNative = isAndroidAutoSenderSupported();
-  const [autoStatus, setAutoStatus] = useState<WhatsAppAutoStatus>({
-    available: false,
-    accessibilityEnabled: false,
-    serviceBound: false,
-    whatsappInstalled: false,
-    businessInstalled: false,
-    running: false,
-    currentIndex: 0,
-    total: 0,
-    sentCount: 0,
-    failedCount: 0,
-  });
   const [delayPreset, setDelayPreset] = useState<"fast" | "recommended" | "safe">("recommended");
-  const [targetApp, setTargetApp] = useState<WhatsAppTargetApp>("auto");
   const [autoRunning, setAutoRunning] = useState(false);
-  const [autoCurrentLabel, setAutoCurrentLabel] = useState("");
-  const [autoLogs, setAutoLogs] = useState<{ name: string; phone: string; ok: boolean; detail: string }[]>([]);
-  const [showAndroidGuide, setShowAndroidGuide] = useState(false);
-
-  const refreshAutoSenderStatus = useCallback(async () => {
-    const st = await getWhatsAppAutoSenderStatus();
-    setAutoStatus(st);
-    setAutoRunning(st.running);
-  }, []);
+  const [autoStatusLine, setAutoStatusLine] = useState("");
+  const [autoLogs, setAutoLogs] = useState<
+    { name: string; phone: string; ok: boolean; detail: string }[]
+  >([]);
+  const stopFlagRef = useRef(false);
 
   useEffect(() => {
-    refreshAutoSenderStatus();
-    if (!isAndroidNative) return;
-
-    let appStateHandle: { remove: () => Promise<void> } | null = null;
-    let statusHandle: { remove: () => Promise<void> } | null = null;
-
-    CapApp.addListener("appStateChange", ({ isActive }) => {
-      if (isActive) {
-        refreshAutoSenderStatus();
-      }
-    }).then((h) => {
-      appStateHandle = h;
-    });
-
-    const onFocus = () => refreshAutoSenderStatus();
-    window.addEventListener("focus", onFocus);
-
-    subscribeWhatsAppAutoStatus((ev: WhatsAppAutoEvent) => {
-      if (ev.eventType === "started" || ev.eventType === "opening") {
-        setAutoRunning(true);
-        setAutoCurrentLabel(
-          ev.itemName ? `${ev.index + 1}/${ev.total}: ${ev.itemName} (+${ev.itemPhone || ""})` : ev.detail
-        );
-      } else if (ev.eventType === "itemSent") {
-        if (ev.itemId) {
-          setSentIds((prev) => new Set(prev).add(ev.itemId!));
-        }
-        setAutoLogs((prev) =>
-          [
-            {
-              name: ev.itemName || "Müştəri",
-              phone: ev.itemPhone ? `+${ev.itemPhone}` : "",
-              ok: true,
-              detail: ev.detail || "Göndərildi ✓",
-            },
-            ...prev,
-          ].slice(0, 80)
-        );
-      } else if (ev.eventType === "itemFailed") {
-        if (ev.itemId) {
-          setFailedIds((prev) => new Set(prev).add(ev.itemId!));
-        }
-        setAutoLogs((prev) =>
-          [
-            {
-              name: ev.itemName || "Müştəri",
-              phone: ev.itemPhone ? `+${ev.itemPhone}` : "",
-              ok: false,
-              detail: ev.detail || "Göndərilmədi",
-            },
-            ...prev,
-          ].slice(0, 80)
-        );
-      } else if (ev.eventType === "completed") {
-        setAutoRunning(false);
-        setAutoCurrentLabel("");
-        refreshAutoSenderStatus();
-        addToast({
-          type: ev.failedCount === 0 ? "success" : "warning",
-          title: "Avtomatik Göndəriş Tamamlandı",
-          content: `Göndərildi: ${ev.sentCount}, Uğursuz: ${ev.failedCount} (Cəmi: ${ev.total})`,
-        });
-      } else if (ev.eventType === "stopped") {
-        setAutoRunning(false);
-        setAutoCurrentLabel("");
-        refreshAutoSenderStatus();
-        addToast({
-          type: "info",
-          title: "Otomosyon Dayandırıldı",
-          content: `Dayandırılana qədər ${ev.sentCount} mesaj göndərildi.`,
-        });
-      }
-    }).then((h) => {
-      statusHandle = h;
-    });
-
     return () => {
-      window.removeEventListener("focus", onFocus);
-      appStateHandle?.remove().catch(() => {});
-      statusHandle?.remove().catch(() => {});
+      stopFlagRef.current = true;
     };
-  }, [isAndroidNative, refreshAutoSenderStatus]);
-
-  // --- META CLOUD API MODE ---
-  const [waConfig, setWaConfig] = useState<WaCloudConfig>(() => loadWaCloudConfig());
-  const [showWaToken, setShowWaToken] = useState(false);
-  const [cloudSending, setCloudSending] = useState(false);
-  const [cloudProgress, setCloudProgress] = useState<{ sent: number; failed: number; total: number } | null>(null);
-  const [cloudLogs, setCloudLogs] = useState<{ name: string; phone: string; ok: boolean; detail: string }[]>([]);
+  }, []);
 
   const validCustomers = useMemo(
     () => customers.filter((c) => !c.isBlacklisted && Boolean(toWhatsAppPhone(c.phone))),
@@ -279,7 +187,8 @@ export default function WhatsAppCenterView() {
       list = validCustomers.filter((c) => c.isVIP || (c.orderCount || 0) >= vipThresh);
     } else if (segment === "sleeping") {
       list = validCustomers.filter((c) => {
-        const lastMs = lastOrderMap.get(c.id) || (c.lastOrderDate ? new Date(c.lastOrderDate).getTime() : 0);
+        const lastMs =
+          lastOrderMap.get(c.id) || (c.lastOrderDate ? new Date(c.lastOrderDate).getTime() : 0);
         return (c.orderCount || 0) >= 1 && lastMs > 0 && now - lastMs > THIRTY_DAYS;
       });
     } else if (segment === "pending") {
@@ -300,7 +209,6 @@ export default function WhatsAppCenterView() {
     return list;
   }, [validCustomers, segment, bulkSearch, settings.vipThreshold, lastOrderMap, pendingCustIds]);
 
-  // Active target list for bulk queue (if custom mode or user checked specific people, use selectedIds; otherwise all in segment)
   const bulkTargets = useMemo(() => {
     if (segment === "custom") {
       return segmentCustomers.filter((c) => selectedIds.has(c.id));
@@ -313,7 +221,10 @@ export default function WhatsAppCenterView() {
   }, [segment, segmentCustomers, selectedIds]);
 
   const remainingQueue = useMemo(
-    () => bulkTargets.filter((c) => !sentIds.has(c.id) && !failedIds.has(c.id) && !skippedIds.has(c.id)),
+    () =>
+      bulkTargets.filter(
+        (c) => !sentIds.has(c.id) && !failedIds.has(c.id) && !skippedIds.has(c.id)
+      ),
     [bulkTargets, sentIds, failedIds, skippedIds]
   );
 
@@ -326,6 +237,49 @@ export default function WhatsAppCenterView() {
       .replace(/\{biznes\}/gi, businessName)
       .replace(/\{telefon\}/gi, customer?.phone || "")
       .replace(/\{şəhər\}/gi, customer?.city || "");
+  };
+
+  // --- Gateway Save & Test ---
+  const handleSaveGateway = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingGateway(true);
+    try {
+      try {
+        localStorage.setItem(WA_GATEWAY_LOCAL_KEY, JSON.stringify(gateway));
+      } catch {
+        // ignore storage error
+      }
+      await saveSettings({
+        ...settings,
+        whatsappGateway: gateway,
+      });
+      addToast({
+        type: "success",
+        title: "WhatsApp Bağlantısı Saxlanıldı",
+        content: `${getProviderDisplayName(gateway.provider)} ayarları buludda yadda saxlanıldı.`,
+      });
+    } catch (err: any) {
+      addToast({
+        type: "error",
+        title: "Saxlama Xətası",
+        content: err?.message || "Parametrlər saxlanmadı.",
+      });
+    } finally {
+      setSavingGateway(false);
+    }
+  };
+
+  const handleTestGateway = async () => {
+    setTestingGateway(true);
+    setTestResult(null);
+    const res = await testWhatsAppGateway(gateway);
+    setTestResult(res);
+    setTestingGateway(false);
+    addToast({
+      type: res.ok ? "success" : "warning",
+      title: res.statusLabel,
+      content: res.detail,
+    });
   };
 
   // --- Individual handlers ---
@@ -343,7 +297,7 @@ export default function WhatsAppCenterView() {
 
   const selectedSingleCustomer = validCustomers.find((c) => c.id === selectedSingleCustomerId);
 
-  const handleSendIndividual = () => {
+  const handleSendIndividualManual = () => {
     const targetPhoneRaw = selectedSingleCustomer ? selectedSingleCustomer.phone : customPhone;
     const phone = toWhatsAppPhone(targetPhoneRaw);
     if (!phone) {
@@ -355,126 +309,161 @@ export default function WhatsAppCenterView() {
       return;
     }
     const text = formatPersonalMessage(singleMessage, selectedSingleCustomer);
-    window.open(`https://wa.me/${phone}?text=${encodeURIComponent(text)}`, "_blank", "noopener,noreferrer");
+    window.open(
+      `https://wa.me/${phone}?text=${encodeURIComponent(text)}`,
+      "_blank",
+      "noopener,noreferrer"
+    );
   };
 
   const handleSendIndividualAuto = async () => {
+    if (!gatewayReady) {
+      setActiveTab("gateway");
+      addToast({
+        type: "warning",
+        title: "Avto-Bağlantı Lazımdır",
+        content: "1 kliklə birbaşa göndərmək üçün əvvəlcə QR Gateway və ya Meta Cloud API qoşun.",
+      });
+      return;
+    }
     const targetPhoneRaw = selectedSingleCustomer ? selectedSingleCustomer.phone : customPhone;
     const phone = toWhatsAppPhone(targetPhoneRaw);
     if (!phone) {
       addToast({
         type: "warning",
         title: "Telefon Nömrəsi",
-        content: "Zəhmət olmasa müştəri seçin və ya düzgün mobil nömrə daxil edin.",
+        content: "Düzgün mobil nömrə daxil edin.",
       });
       return;
     }
     if (!singleMessage.trim()) {
-      addToast({ type: "warning", title: "Mesaj Boşdur", content: "Göndəriləcək mətni yazın." });
+      addToast({ type: "warning", title: "Mesaj Boşdur", content: "Mesaj mətni yazın." });
       return;
     }
-    try {
-      await startWhatsAppAutoBulkSend({
-        items: [
-          {
-            id: selectedSingleCustomer?.id || `single_${Date.now()}`,
-            name: selectedSingleCustomer?.name || `+${phone}`,
-            phone,
-            message: formatPersonalMessage(singleMessage, selectedSingleCustomer),
-          },
-        ],
-        minDelaySec: 3,
-        maxDelaySec: 4,
-        targetApp,
-      });
-    } catch (err: any) {
-      addToast({
-        type: "error",
-        title: "Avto-Göndərmə Xətası",
-        content: err?.message || "Avtomatik göndərmə başlamadı.",
-      });
+
+    setSendingSingleAuto(true);
+    const text = formatPersonalMessage(singleMessage, selectedSingleCustomer);
+    const res = await sendWhatsAppViaGateway(gateway, { phone, text });
+    setSendingSingleAuto(false);
+
+    addToast({
+      type: res.ok ? "success" : "error",
+      title: res.ok ? "Mesaj Avtomatik Göndərildi" : "Göndəriş Xətası",
+      content: res.ok ? `+${phone} nömrəsinə çatdırıldı ✓` : res.detail,
+    });
+  };
+
+  // --- 1-Click Sequential Bulk Auto-Sender ---
+  const sleepInterruptible = async (ms: number) => {
+    const step = 200;
+    let elapsed = 0;
+    while (elapsed < ms && !stopFlagRef.current) {
+      await new Promise((r) => setTimeout(r, Math.min(step, ms - elapsed)));
+      elapsed += step;
     }
   };
 
-  // --- Android 1-Click Bulk Auto-Sender handlers ---
-  const handleStartAutoBulkCampaign = async () => {
-    if (!isAndroidNative) {
-      addToast({
-        type: "info",
-        title: "Android APK Özəlliyi",
-        content: "1-klik WhatsApp otomosyonu Ayvelin Android tətbiqində işləyir. Vebdə Meta Cloud API istifadə edə bilərsiniz.",
-      });
-      return;
-    }
-    if (!autoStatus.accessibilityEnabled) {
-      setShowAndroidGuide(true);
+  const handleStartAutoBulk = async () => {
+    if (!gatewayReady) {
+      setActiveTab("gateway");
       addToast({
         type: "warning",
-        title: "Əlçatanlıq İcazəsi Lazımdır",
-        content: "Aşağıdakı 2 addımlı təlimatla 'Ayvelin Avto-Göndərici' icazəsini bir dəfə aktivləşdirin.",
+        title: "Avto-Göndəriş Bağlantısı Yoxdur",
+        content:
+          "Tək tıkla arxa planda avtomatik göndərmək üçün əvvəlcə QR kodla Green-API (pulsuz) və ya Meta Cloud API qoşun.",
       });
       return;
     }
+
     if (remainingQueue.length === 0) {
       addToast({
         type: "warning",
         title: "Növbə Boşdur",
-        content: "Göndəriləcək müştəri qalmayıb. Yenidən başlamaq üçün 'Sıfırla' düyməsinə basın.",
+        content: "Göndəriləcək müştəri qalmayıb. Yenidən başlamaq üçün 'Sıfırla' basın.",
       });
       return;
     }
-    if (!bulkMessage.trim()) {
-      addToast({ type: "warning", title: "Mesaj Boşdur", content: "Zəhmət olmasa mesaj mətni yazın." });
+
+    if (!bulkMessage.trim() && !(gateway.provider === "meta_cloud" && gateway.metaMode !== "text")) {
+      addToast({ type: "warning", title: "Mesaj Boşdur", content: "Göndəriləcək mesajı yazın." });
       return;
     }
 
-    const items = remainingQueue
-      .map((c) => ({
-        id: c.id,
-        name: c.name || "Müştəri",
-        phone: toWhatsAppPhone(c.phone),
-        message: formatPersonalMessage(bulkMessage, c),
-      }))
-      .filter((x) => Boolean(x.phone));
+    const queueSnapshot = [...remainingQueue];
+    const [minSec, maxSec] =
+      delayPreset === "fast" ? [2, 4] : delayPreset === "safe" ? [7, 11] : [4, 7];
 
-    if (items.length === 0) {
-      addToast({ type: "warning", title: "Nömrə Tapılmadı", content: "Düzgün WhatsApp nömrəsi olan müştəri yoxdur." });
-      return;
+    stopFlagRef.current = false;
+    setAutoRunning(true);
+    setAutoLogs([]);
+
+    let sentCount = 0;
+    let failCount = 0;
+
+    for (let i = 0; i < queueSnapshot.length; i++) {
+      if (stopFlagRef.current) break;
+
+      const customer = queueSnapshot[i];
+      const phone = toWhatsAppPhone(customer.phone);
+      if (!phone) {
+        setSkippedIds((prev) => new Set(prev).add(customer.id));
+        continue;
+      }
+
+      setAutoStatusLine(
+        `Göndərilir (${i + 1}/${queueSnapshot.length}): ${customer.name} (+${phone})`
+      );
+
+      const personalized = formatPersonalMessage(bulkMessage, customer);
+      const res = await sendWhatsAppViaGateway(gateway, { phone, text: personalized });
+
+      if (res.ok) {
+        sentCount++;
+        setSentIds((prev) => new Set(prev).add(customer.id));
+      } else {
+        failCount++;
+        setFailedIds((prev) => new Set(prev).add(customer.id));
+      }
+
+      setAutoLogs((prev) =>
+        [
+          {
+            name: customer.name || "Müştəri",
+            phone: `+${phone}`,
+            ok: res.ok,
+            detail: res.detail,
+          },
+          ...prev,
+        ].slice(0, 100)
+      );
+
+      // Randomized anti-ban delay before next message
+      if (i < queueSnapshot.length - 1 && !stopFlagRef.current) {
+        const waitMs = Math.round((minSec + Math.random() * (maxSec - minSec)) * 1000);
+        setAutoStatusLine(
+          `Növbəti müştəriyə ${(waitMs / 1000).toFixed(1)} san gözlənilir (${i + 1}/${queueSnapshot.length})...`
+        );
+        await sleepInterruptible(waitMs);
+      }
     }
 
-    const delayRange =
-      delayPreset === "fast"
-        ? { min: 3, max: 5 }
-        : delayPreset === "safe"
-        ? { min: 8, max: 12 }
-        : { min: 5, max: 8 };
-
-    try {
-      setAutoLogs([]);
-      setAutoRunning(true);
-      await startWhatsAppAutoBulkSend({
-        items,
-        minDelaySec: delayRange.min,
-        maxDelaySec: delayRange.max,
-        targetApp,
-      });
-    } catch (err: any) {
-      setAutoRunning(false);
-      addToast({
-        type: "error",
-        title: "Otomosyon Başlamadı",
-        content: err?.message || "Naməlum xəta baş verdi.",
-      });
-    }
-  };
-
-  const handleStopAutoBulkCampaign = async () => {
-    await stopWhatsAppAutoBulkSend();
+    const wasStopped = stopFlagRef.current;
     setAutoRunning(false);
-    setAutoCurrentLabel("");
+    setAutoStatusLine("");
+
+    addToast({
+      type: wasStopped ? "info" : failCount === 0 ? "success" : "warning",
+      title: wasStopped ? "Göndəriş Dayandırıldı" : "Toplu Avto-Göndəriş Tamamlandı",
+      content: `Uğurlu: ${sentCount}, Xəta: ${failCount} (Cəmi: ${queueSnapshot.length})`,
+    });
   };
 
-  // --- Bulk Smart Queue handlers ---
+  const handleStopAutoBulk = () => {
+    stopFlagRef.current = true;
+    setAutoStatusLine("Dayandırılır...");
+  };
+
+  // --- Manual Queue fallback ---
   const handleSendNextInQueue = () => {
     if (!nextCustomer) return;
     const phone = toWhatsAppPhone(nextCustomer.phone);
@@ -483,7 +472,11 @@ export default function WhatsAppCenterView() {
       return;
     }
     const text = formatPersonalMessage(bulkMessage, nextCustomer);
-    window.open(`https://wa.me/${phone}?text=${encodeURIComponent(text)}`, "_blank", "noopener,noreferrer");
+    window.open(
+      `https://wa.me/${phone}?text=${encodeURIComponent(text)}`,
+      "_blank",
+      "noopener,noreferrer"
+    );
     setSentIds((prev) => new Set(prev).add(nextCustomer.id));
   };
 
@@ -512,10 +505,17 @@ export default function WhatsAppCenterView() {
     if (bulkTargets.length === 0) return;
     const header = "Ad Soyad,WhatsApp Nomre,VIP,Sifaris Sayi\n";
     const rows = bulkTargets
-      .map((c) => `"${(c.name || "").replace(/"/g, '""')}",+${toWhatsAppPhone(c.phone)},${c.isVIP ? "Bəli" : "Xeyr"},${c.orderCount || 0}`)
+      .map(
+        (c) =>
+          `"${(c.name || "").replace(/"/g, '""')}",+${toWhatsAppPhone(c.phone)},${c.isVIP ? "Bəli" : "Xeyr"},${c.orderCount || 0}`
+      )
       .join("\n");
     try {
-      await exportTextFile("\uFEFF" + header + rows, `Ayvelin_WhatsApp_Siyahi_${segment}.csv`, "text/csv;charset=utf-8");
+      await exportTextFile(
+        "\uFEFF" + header + rows,
+        `Ayvelin_WhatsApp_Siyahi_${segment}.csv`,
+        "text/csv;charset=utf-8"
+      );
       addToast({
         type: "success",
         title: "Siyahı Eksport Edildi",
@@ -530,113 +530,6 @@ export default function WhatsAppCenterView() {
     }
   };
 
-  // --- Meta WhatsApp Cloud API handlers ---
-  const handleSaveCloudConfig = (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      localStorage.setItem(WA_API_STORAGE_KEY, JSON.stringify(waConfig));
-      addToast({
-        type: "success",
-        title: "Cloud API Yadda Saxlanıldı",
-        content: "Meta WhatsApp Cloud API parametrləri cihazda yadda saxlanıldı.",
-      });
-    } catch {
-      // ignore
-    }
-  };
-
-  const sendCloudApiMessage = async (toPhone: string): Promise<{ ok: boolean; detail: string }> => {
-    const url = `https://graph.facebook.com/v21.0/${encodeURIComponent(waConfig.phoneNumberId.trim())}/messages`;
-    const body = {
-      messaging_product: "whatsapp",
-      to: toPhone,
-      type: "template",
-      template: {
-        name: waConfig.templateName.trim(),
-        language: { code: waConfig.languageCode.trim() || "az" },
-      },
-    };
-    const headers = {
-      Authorization: `Bearer ${waConfig.accessToken.trim()}`,
-      "Content-Type": "application/json",
-    };
-
-    try {
-      if (Capacitor.isNativePlatform()) {
-        const res = await CapacitorHttp.request({
-          url,
-          method: "POST",
-          headers,
-          data: body,
-          connectTimeout: 12000,
-          readTimeout: 15000,
-        });
-        const parsed = typeof res.data === "string" ? JSON.parse(res.data) : res.data;
-        if (res.status >= 200 && res.status < 300 && parsed?.messages?.[0]?.id) {
-          return { ok: true, detail: `ID: ${parsed.messages[0].id}` };
-        }
-        return { ok: false, detail: parsed?.error?.message || `HTTP ${res.status}` };
-      }
-
-      const res = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
-      const data = await res.json();
-      if (res.ok && data?.messages?.[0]?.id) {
-        return { ok: true, detail: `ID: ${data.messages[0].id}` };
-      }
-      return { ok: false, detail: data?.error?.message || `HTTP ${res.status}` };
-    } catch (err: any) {
-      return { ok: false, detail: err?.message || String(err) };
-    }
-  };
-
-  const handleRunCloudBulkCampaign = async () => {
-    if (!waConfig.phoneNumberId.trim() || !waConfig.accessToken.trim() || !waConfig.templateName.trim()) {
-      addToast({
-        type: "warning",
-        title: "API Məlumatları Eksikdir",
-        content: "Phone Number ID, Access Token və təsdiqlənmiş Template adını daxil edin.",
-      });
-      return;
-    }
-    if (bulkTargets.length === 0) {
-      addToast({
-        type: "warning",
-        title: "Hədəf Siyahısı Boşdur",
-        content: "Toplu göndəriş üçün əvvəlcə müştəri seqmenti seçin.",
-      });
-      return;
-    }
-
-    const okConfirm = window.confirm(
-      `Meta WhatsApp Cloud API vasitəsilə ${bulkTargets.length} müştəriyə "${waConfig.templateName}" şablonu avtomatik göndərilsin?`
-    );
-    if (!okConfirm) return;
-
-    setCloudSending(true);
-    setCloudLogs([]);
-    let sent = 0;
-    let failed = 0;
-    setCloudProgress({ sent: 0, failed: 0, total: bulkTargets.length });
-
-    for (const c of bulkTargets) {
-      const phone = toWhatsAppPhone(c.phone);
-      const res = await sendCloudApiMessage(phone);
-      if (res.ok) sent++;
-      else failed++;
-      setCloudProgress({ sent, failed, total: bulkTargets.length });
-      setCloudLogs((prev) => [{ name: c.name, phone: `+${phone}`, ok: res.ok, detail: res.detail }, ...prev].slice(0, 50));
-      // Gentle rate pacing (350ms between messages)
-      await new Promise((r) => setTimeout(r, 350));
-    }
-
-    setCloudSending(false);
-    addToast({
-      type: failed === 0 ? "success" : "warning",
-      title: "Toplu Göndəriş Tamamlandı",
-      content: `Uğurlu: ${sent}, Xətalı: ${failed} (Cəmi: ${bulkTargets.length})`,
-    });
-  };
-
   const progressPct =
     bulkTargets.length > 0
       ? Math.round(((sentIds.size + failedIds.size + skippedIds.size) / bulkTargets.length) * 100)
@@ -648,14 +541,14 @@ export default function WhatsAppCenterView() {
       <div className="card-ink p-5 sm:p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="space-y-1.5">
           <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/20 text-lime text-[11px] font-bold">
-            <MessageCircle className="w-3.5 h-3.5" />
-            <span>Fərdi & Toplu WhatsApp Avto-Göndərici</span>
+            <Zap className="w-3.5 h-3.5" />
+            <span>Tək Tıkla Avtomatik WhatsApp Göndərici</span>
           </div>
           <h1 className="text-xl sm:text-2xl font-bold text-white">
-            WhatsApp Müştəri Əlaqə & 1-Klik Otomosyon Paneli
+            WhatsApp Müştəri Əlaqə & Toplu Avto-Göndəriş Paneli
           </h1>
           <p className="text-xs text-slate-300 max-w-2xl leading-relaxed">
-            Android cihazınızda tək tıkla seçilmiş bütün müştərilərə WhatsApp mesajlarını sıra ilə özü avtomatik göndərir (göndər düyməsini sizin əvəzinizə sıxır), və ya rəsmi Meta Cloud API üzərindən kütləvi kampaniya aparır.
+            Öz şəxsi WhatsApp nömrənizi QR kodla (Green-API / UltraMsg) və ya Meta Cloud API ilə 1 dəfə qoşun — proqram WhatsApp ekranını açmadan və göndər düyməsi basdırmadan bütün müştərilərə tək tıkla sıra ilə avtomatik mesaj göndərsin.
           </p>
         </div>
         <div className="text-right shrink-0">
@@ -676,7 +569,7 @@ export default function WhatsAppCenterView() {
           }`}
         >
           <Zap className="w-4 h-4" />
-          <span>Toplu Mesaj (1-Klik Otomosyon)</span>
+          <span>Toplu Mesaj (1-Klik Avtomatik)</span>
         </button>
 
         <button
@@ -694,19 +587,22 @@ export default function WhatsAppCenterView() {
 
         <button
           type="button"
-          onClick={() => setActiveTab("cloud_api")}
+          onClick={() => setActiveTab("gateway")}
           className={`px-4 py-2.5 rounded-2xl text-xs font-bold flex items-center gap-2 transition-all ${
-            activeTab === "cloud_api"
+            activeTab === "gateway"
               ? "bg-ink dark:bg-lime text-white dark:text-ink shadow-sm"
               : "bg-white dark:bg-[#17191b] text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-[#2a2d31]"
           }`}
         >
-          <Cloud className="w-4 h-4" />
-          <span>Meta Cloud API</span>
+          <QrCode className="w-4 h-4" />
+          <span>Avto-Göndəriş Bağlantısı (QR / API)</span>
+          <span
+            className={`w-2 h-2 rounded-full ${gatewayReady ? "bg-emerald-500" : "bg-amber-400"}`}
+          />
         </button>
       </div>
 
-      {/* TAB 1: BULK AUTO-SENDER & SMART QUEUE */}
+      {/* TAB 1: BULK 1-CLICK AUTO-SENDER */}
       {activeTab === "bulk" && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           {/* Left: Audience & Message Composer */}
@@ -738,6 +634,7 @@ export default function WhatsAppCenterView() {
                   <button
                     key={s.id}
                     type="button"
+                    disabled={autoRunning}
                     onClick={() => {
                       setSegment(s.id);
                       handleResetQueue();
@@ -772,7 +669,10 @@ export default function WhatsAppCenterView() {
                   </div>
                 ) : (
                   segmentCustomers.slice(0, 100).map((c) => {
-                    const isChecked = segment === "custom" ? selectedIds.has(c.id) : selectedIds.size === 0 || selectedIds.has(c.id);
+                    const isChecked =
+                      segment === "custom"
+                        ? selectedIds.has(c.id)
+                        : selectedIds.size === 0 || selectedIds.has(c.id);
                     const isDone = sentIds.has(c.id);
                     const isFailed = failedIds.has(c.id);
                     return (
@@ -783,6 +683,7 @@ export default function WhatsAppCenterView() {
                         <div className="flex items-center gap-2.5 min-w-0">
                           <input
                             type="checkbox"
+                            disabled={autoRunning}
                             checked={isChecked}
                             onChange={() => {
                               if (segment !== "custom" && selectedIds.size === 0) {
@@ -810,7 +711,7 @@ export default function WhatsAppCenterView() {
                           </span>
                         ) : isFailed ? (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 shrink-0">
-                            ✗ Tapılmadı
+                            ✗ Xəta
                           </span>
                         ) : null}
                       </label>
@@ -854,7 +755,7 @@ export default function WhatsAppCenterView() {
             </div>
           </div>
 
-          {/* Right: 1-Click Auto-Sender & Queue Runner */}
+          {/* Right: 1-Click Auto-Sender Runner */}
           <div className="lg:col-span-5 space-y-4">
             <div className="bg-white dark:bg-[#17191b] border border-slate-200/80 dark:border-[#2a2d31] rounded-3xl p-5 space-y-4 sticky top-4">
               <div className="flex items-center justify-between gap-2">
@@ -873,140 +774,67 @@ export default function WhatsAppCenterView() {
                 </button>
               </div>
 
-              {/* Android Auto-Sender Status & Setup Card */}
-              {isAndroidNative ? (
-                <div
-                  className={`p-3.5 rounded-2xl border space-y-2.5 ${
-                    autoStatus.accessibilityEnabled
-                      ? "bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-800/50"
-                      : "bg-amber-50/80 dark:bg-amber-950/25 border-amber-200 dark:border-amber-800/50"
-                  }`}
+              {/* Gateway Status Banner */}
+              <div
+                className={`p-3.5 rounded-2xl border space-y-2 ${
+                  gatewayReady
+                    ? "bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-800/50"
+                    : "bg-amber-50/80 dark:bg-amber-950/25 border-amber-200 dark:border-amber-800/50"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-extrabold">
+                    <span
+                      className={`w-2.5 h-2.5 rounded-full ${
+                        gatewayReady ? "bg-emerald-500" : "bg-amber-500 animate-pulse"
+                      }`}
+                    />
+                    <span
+                      className={
+                        gatewayReady
+                          ? "text-emerald-800 dark:text-emerald-300"
+                          : "text-amber-900 dark:text-amber-200"
+                      }
+                    >
+                      {gatewayReady
+                        ? getProviderDisplayName(gateway.provider)
+                        : "Avto-Göndəriş Bağlantısı Qurulmayıb"}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab("gateway")}
+                    className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[10px] font-bold text-slate-700 dark:text-slate-200 flex items-center gap-1"
+                  >
+                    <SettingsIcon className="w-3 h-3" />
+                    <span>{gatewayReady ? "Ayarlar" : "Bağlantı Qur"}</span>
+                  </button>
+                </div>
+                {!gatewayReady && (
+                  <p className="text-[11px] text-amber-800 dark:text-amber-200 leading-relaxed">
+                    WhatsApp-da əllə <b>Göndər</b> basmadan tək tıkla sıra ilə avtomatik göndərmək üçün <b>"Bağlantı Qur"</b> bölməsindən şəxsi WhatsApp-ınızı <b>QR kodla (Green-API — pulsuz planı var)</b> 1 dəqiqəyə qoşun.
+                  </p>
+                )}
+              </div>
+
+              {/* Anti-Ban Pacing */}
+              <div className="text-xs">
+                <label className="block text-[10px] font-bold text-slate-500 mb-1">
+                  Mesajlar Arası Fasilə (Anti-Ban)
+                </label>
+                <select
+                  value={delayPreset}
+                  disabled={autoRunning}
+                  onChange={(e) =>
+                    setDelayPreset(e.target.value as "fast" | "recommended" | "safe")
+                  }
+                  className="w-full px-3 py-2 rounded-xl text-xs font-semibold bg-slate-50 dark:bg-[#1f2225] border border-slate-200 dark:border-[#2a2d31]"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-xs font-extrabold">
-                      <span
-                        className={`w-2.5 h-2.5 rounded-full ${
-                          autoStatus.accessibilityEnabled ? "bg-emerald-500" : "bg-amber-500 animate-pulse"
-                        }`}
-                      />
-                      <span
-                        className={
-                          autoStatus.accessibilityEnabled
-                            ? "text-emerald-800 dark:text-emerald-300"
-                            : "text-amber-900 dark:text-amber-200"
-                        }
-                      >
-                        {autoStatus.accessibilityEnabled
-                          ? "Avto-Göndərici Aktivdir"
-                          : "1 Dəfəlik İcazə Lazımdır"}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={refreshAutoSenderStatus}
-                      className="text-[10px] font-bold px-2 py-1 rounded-lg bg-white/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300 flex items-center gap-1"
-                    >
-                      <RefreshCw className="w-3 h-3" /> Yenilə
-                    </button>
-                  </div>
-
-                  {!autoStatus.accessibilityEnabled || showAndroidGuide ? (
-                    <div className="space-y-2 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
-                      <p>
-                        WhatsApp-da <b>Göndər</b> düyməsini proqramın özü basması üçün Android-də 1 dəfə icazə verin:
-                      </p>
-                      <ol className="list-decimal pl-4 space-y-1">
-                        <li>
-                          <b>Android 13+ telefonlarda:</b> Əvvəlcə <i>"Tətbiq Məlumatı"</i> düyməsinə basın → yuxarı sağ <b>3 nöqtə (⋮)</b> → <b>"Məhdudlaşdırılmış parametrlərə icazə ver"</b> seçin.
-                        </li>
-                        <li>
-                          Sonra <i>"Əlçatanlıq İcazəsini Aç"</i> basın → <b>Quraşdırılmış tətbiqlər</b> → <b>Ayvelin Avto-Göndərici</b> → <b>Aktiv</b> edin.
-                        </li>
-                      </ol>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                        <button
-                          type="button"
-                          onClick={openAndroidAppInfoSettings}
-                          className="px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 font-bold text-[11px] flex items-center justify-center gap-1.5"
-                        >
-                          <Smartphone className="w-3.5 h-3.5" />
-                          <span>1. Tətbiq Məlumatı</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={openAndroidAccessibilitySettings}
-                          className="px-3 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-extrabold text-[11px] flex items-center justify-center gap-1.5"
-                        >
-                          <Settings className="w-3.5 h-3.5" />
-                          <span>2. Əlçatanlıq İcazəsi</span>
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-700 dark:text-emerald-300">
-                      <span>
-                        {autoStatus.whatsappInstalled && autoStatus.businessInstalled
-                          ? "WhatsApp & WhatsApp Business hazırdır"
-                          : autoStatus.businessInstalled
-                          ? "WhatsApp Business hazırdır"
-                          : autoStatus.whatsappInstalled
-                          ? "WhatsApp hazırdır"
-                          : "WhatsApp tətbiqi tapılmadı"}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setShowAndroidGuide((v) => !v)}
-                        className="underline text-[10px] font-bold"
-                      >
-                        Ayarlar
-                      </button>
-                    </div>
-                  )}
-                </div>
-              ) : (
-                <div className="p-3 rounded-2xl bg-slate-50 dark:bg-[#1f2225] border border-slate-200/70 dark:border-[#2a2d31] text-[11px] text-slate-600 dark:text-slate-300 flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
-                  <span>
-                    <b>1-Klik Otomosyon</b> Ayvelin Android tətbiqində (APK) aktivdir. Telefonunuzdan proqramı açdıqda göndər düyməsini özü sıra ilə sıxacaq.
-                  </span>
-                </div>
-              )}
-
-              {/* Automation Controls (Delay & Target App) */}
-              {isAndroidNative && (
-                <div className="grid grid-cols-2 gap-2.5 text-xs">
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-500 mb-1">
-                      Fasilə (Anti-Ban)
-                    </label>
-                    <select
-                      value={delayPreset}
-                      disabled={autoRunning}
-                      onChange={(e) => setDelayPreset(e.target.value as "fast" | "recommended" | "safe")}
-                      className="w-full px-2.5 py-2 rounded-xl text-xs font-semibold bg-slate-50 dark:bg-[#1f2225] border border-slate-200 dark:border-[#2a2d31]"
-                    >
-                      <option value="fast">Sürətli (3–5 san)</option>
-                      <option value="recommended">Tövsiyə (5–8 san)</option>
-                      <option value="safe">Maks. Təhlükəsiz (8–12 san)</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-[10px] font-bold text-slate-500 mb-1">
-                      WhatsApp Tətbiqi
-                    </label>
-                    <select
-                      value={targetApp}
-                      disabled={autoRunning}
-                      onChange={(e) => setTargetApp(e.target.value as WhatsAppTargetApp)}
-                      className="w-full px-2.5 py-2 rounded-xl text-xs font-semibold bg-slate-50 dark:bg-[#1f2225] border border-slate-200 dark:border-[#2a2d31]"
-                    >
-                      <option value="auto">Avtomatik</option>
-                      <option value="whatsapp">WhatsApp</option>
-                      <option value="business">WhatsApp Business</option>
-                    </select>
-                  </div>
-                </div>
-              )}
+                  <option value="fast">Sürətli (2–4 saniyə)</option>
+                  <option value="recommended">Tövsiyə olunan (4–7 saniyə)</option>
+                  <option value="safe">Maksimum Təhlükəsiz (7–11 saniyə)</option>
+                </select>
+              </div>
 
               {/* Progress */}
               <div className="space-y-1.5">
@@ -1028,45 +856,46 @@ export default function WhatsAppCenterView() {
                     style={{ width: `${progressPct}%` }}
                   />
                 </div>
-                {autoRunning && autoCurrentLabel && (
+                {autoRunning && autoStatusLine && (
                   <div className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5 pt-0.5">
                     <RefreshCw className="w-3 h-3 animate-spin shrink-0" />
-                    <span className="truncate">{autoCurrentLabel}</span>
+                    <span className="truncate">{autoStatusLine}</span>
                   </div>
                 )}
               </div>
 
-              {/* Primary 1-Click Auto-Send CTA or Stop Button */}
+              {/* Primary CTA */}
               {autoRunning ? (
                 <button
                   type="button"
-                  onClick={handleStopAutoBulkCampaign}
+                  onClick={handleStopAutoBulk}
                   className="w-full py-3.5 px-4 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-md active:scale-95 transition-transform"
                 >
                   <Square className="w-4 h-4 fill-current" />
-                  <span>Otomosyonu Dayandır</span>
+                  <span>Avto-Göndərişi Dayandır</span>
                 </button>
               ) : remainingQueue.length > 0 ? (
                 <div className="space-y-3">
-                  {isAndroidNative && (
-                    <button
-                      type="button"
-                      onClick={handleStartAutoBulkCampaign}
-                      className="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-md active:scale-95 transition-transform"
-                    >
-                      <Zap className="w-4 h-4" />
-                      <span>Tək Tıkla Avtomatik Göndər ({remainingQueue.length} nəfər)</span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={handleStartAutoBulk}
+                    className="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-md active:scale-95 transition-transform"
+                  >
+                    <Zap className="w-4 h-4" />
+                    <span>Tək Tıkla Avtomatik Göndər ({remainingQueue.length} nəfər)</span>
+                  </button>
 
                   {nextCustomer && (
                     <>
                       <div className="p-3 rounded-2xl bg-slate-50 dark:bg-[#1f2225] border border-slate-200/70 dark:border-[#2a2d31] space-y-1">
                         <div className="text-[10px] font-bold uppercase text-emerald-700 dark:text-emerald-400">
-                          Növbəti Müştəri ({remainingQueue.length} qalıb)
+                          Növbəti Önizləmə ({remainingQueue.length} qalıb)
                         </div>
                         <div className="text-xs font-extrabold text-slate-900 dark:text-slate-100">
-                          {nextCustomer.name} — <span className="font-mono font-normal">+{toWhatsAppPhone(nextCustomer.phone)}</span>
+                          {nextCustomer.name} —{" "}
+                          <span className="font-mono font-normal">
+                            +{toWhatsAppPhone(nextCustomer.phone)}
+                          </span>
                         </div>
                         <div className="text-[11px] text-slate-600 dark:text-slate-300 whitespace-pre-wrap leading-relaxed pt-1 border-t border-slate-200/60 dark:border-[#2a2d31] line-clamp-4">
                           {formatPersonalMessage(bulkMessage, nextCustomer)}
@@ -1077,7 +906,7 @@ export default function WhatsAppCenterView() {
                         <button
                           type="button"
                           onClick={handleSendNextInQueue}
-                          className="flex-1 py-2.5 px-3 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-[#25282c] dark:hover:bg-[#2f3338] text-slate-700 dark:text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5 transition-colors"
+                          className="flex-1 py-2.5 px-3 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-[#25282c] dark:hover:bg-[#2f3338] text-slate-700 dark:text-slate-200 font-bold text-xs flex items-center justify-center gap-1.5"
                         >
                           <Send className="w-3.5 h-3.5" />
                           <span>Tək-tək Əllə Aç</span>
@@ -1108,17 +937,21 @@ export default function WhatsAppCenterView() {
                 </div>
               )}
 
-              {/* Live Automation Log */}
+              {/* Live Log */}
               {autoLogs.length > 0 && (
                 <div className="p-3 rounded-2xl bg-slate-50 dark:bg-[#1f2225] border border-slate-200/70 dark:border-[#2a2d31] space-y-1.5">
                   <div className="text-[10px] font-bold uppercase text-slate-400">
                     Canlı Göndəriş Jurnalı ({autoLogs.length})
                   </div>
-                  <div className="max-h-40 overflow-y-auto space-y-1 text-[11px] font-mono">
+                  <div className="max-h-44 overflow-y-auto space-y-1 text-[11px] font-mono">
                     {autoLogs.map((l, idx) => (
                       <div
                         key={idx}
-                        className={l.ok ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}
+                        className={
+                          l.ok
+                            ? "text-emerald-600 dark:text-emerald-400"
+                            : "text-rose-600 dark:text-rose-400"
+                        }
                       >
                         {l.ok ? "✓" : "✗"} {l.name} ({l.phone}) — {l.detail}
                       </div>
@@ -1130,7 +963,7 @@ export default function WhatsAppCenterView() {
               <div className="p-3 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200/70 dark:border-amber-800/40 text-[11px] text-amber-800 dark:text-amber-200 leading-relaxed flex items-start gap-2">
                 <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>
-                  <b>Bloklanmamaq üçün:</b> Mesajlar arasında 5–8 saniyəlik təsadüfi fasilə istifadə edin və eyni gündə çox sayda naməlum nömrəyə spam mesaj göndərməyin.
+                  <b>Təhlükəsizlik:</b> QR Gateway arxa planda WhatsApp Web sessiyanızla göndərir — telefon ekranı dəyişmir, əllə Göndər basmağa ehtiyac qalmır və Google Play Protect xəbərdarlığı yaratmır.
                 </span>
               </div>
             </div>
@@ -1142,7 +975,9 @@ export default function WhatsAppCenterView() {
       {activeTab === "individual" && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           <div className="lg:col-span-5 bg-white dark:bg-[#17191b] border border-slate-200/80 dark:border-[#2a2d31] rounded-3xl p-5 space-y-3">
-            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">Müştəri Seçin və ya Nömrə Yazın</h3>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+              Müştəri Seçin və ya Nömrə Yazın
+            </h3>
             <input
               type="tel"
               value={customPhone}
@@ -1194,7 +1029,9 @@ export default function WhatsAppCenterView() {
           </div>
 
           <div className="lg:col-span-7 bg-white dark:bg-[#17191b] border border-slate-200/80 dark:border-[#2a2d31] rounded-3xl p-5 space-y-4">
-            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">Fərdi Mesaj Hazırla</h3>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+              Fərdi Mesaj Hazırla
+            </h3>
             <div className="flex flex-wrap gap-1.5">
               {DEFAULT_TEMPLATES.map((tpl) => (
                 <button
@@ -1220,22 +1057,25 @@ export default function WhatsAppCenterView() {
               </div>
             </div>
             <div className="flex flex-col sm:flex-row gap-2.5">
-              {isAndroidNative && autoStatus.accessibilityEnabled && (
-                <button
-                  type="button"
-                  onClick={handleSendIndividualAuto}
-                  className="flex-1 py-3 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-sm active:scale-95 transition-transform"
-                >
-                  <Zap className="w-4 h-4" />
-                  <span>Tək Tıkla Avtomatik Göndər</span>
-                </button>
-              )}
               <button
                 type="button"
-                onClick={handleSendIndividual}
-                className="flex-1 py-3 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm active:scale-95 transition-transform"
+                disabled={sendingSingleAuto}
+                onClick={handleSendIndividualAuto}
+                className="flex-1 py-3 rounded-2xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold text-xs flex items-center justify-center gap-2 shadow-sm active:scale-95 transition-transform disabled:opacity-50"
               >
-                <MessageCircle className="w-4 h-4" />
+                {sendingSingleAuto ? (
+                  <RefreshCw className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Zap className="w-4 h-4" />
+                )}
+                <span>{sendingSingleAuto ? "Göndərilir..." : "Tək Tıkla Avtomatik Göndər"}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleSendIndividualManual}
+                className="flex-1 py-3 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-[#25282c] dark:hover:bg-[#2f3338] text-slate-800 dark:text-slate-100 font-bold text-xs flex items-center justify-center gap-2"
+              >
+                <MessageCircle className="w-4 h-4 text-emerald-500" />
                 <span>WhatsApp-da Aç</span>
               </button>
             </div>
@@ -1243,107 +1083,365 @@ export default function WhatsAppCenterView() {
         </div>
       )}
 
-      {/* TAB 3: META WHATSAPP CLOUD API */}
-      {activeTab === "cloud_api" && (
+      {/* TAB 3: GATEWAY SETUP (QR GATEWAY + META CLOUD API) */}
+      {activeTab === "gateway" && (
         <div className="bg-white dark:bg-[#17191b] border border-slate-200/80 dark:border-[#2a2d31] rounded-3xl p-5 sm:p-6 space-y-5">
           <div className="space-y-1">
             <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-              <Cloud className="w-5 h-5 text-emerald-500" />
-              <span>Rəsmi Meta WhatsApp Business Cloud API (Tam Avtomatik Toplu Göndəriş)</span>
+              <Plug className="w-5 h-5 text-emerald-500" />
+              <span>Avtomatik Göndəriş Bağlantısı (Göndər Düyməsi Basmadan)</span>
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-              Bir düymə ilə yüzlərlə müştəriyə tək-tək klik etmədən rəsmi və bloklanmasız toplu mesaj göndərmək üçün Meta for Developers hesabınızdan (developers.facebook.com) WhatsApp Cloud API məlumatlarını daxil edin.
+              Öz şəxsi WhatsApp nömrənizi QR kodla qoşmaq üçün <b>Green-API</b> (pulsuz planı var — ən asan yol) seçin, yaxud rəsmi <b>Meta Cloud API</b> daxil edin. Parametrlər Firestore buludunda saxlanılır və bütün cihazlarınızda işləyir.
             </p>
           </div>
 
-          <form onSubmit={handleSaveCloudConfig} className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-            <div className="space-y-1">
-              <label className="text-[10px] font-bold uppercase text-slate-500">Phone Number ID</label>
-              <input
-                type="text"
-                value={waConfig.phoneNumberId}
-                onChange={(e) => setWaConfig({ ...waConfig, phoneNumberId: e.target.value })}
-                placeholder="Məs: 109876543210987"
-                className="w-full px-3.5 py-2.5 rounded-xl font-mono"
-              />
-            </div>
+          {/* Provider Selector */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+            {(
+              [
+                {
+                  id: "green_api",
+                  title: "Green-API",
+                  sub: "Şəxsi WhatsApp QR (Pulsuz plan)",
+                  badge: "Tövsiyə",
+                },
+                {
+                  id: "ultramsg",
+                  title: "UltraMsg",
+                  sub: "Şəxsi WhatsApp QR",
+                },
+                {
+                  id: "evolution",
+                  title: "Evolution API",
+                  sub: "Öz QR Serveriniz",
+                },
+                {
+                  id: "meta_cloud",
+                  title: "Meta Cloud API",
+                  sub: "Rəsmi Biznes API",
+                },
+              ] as const
+            ).map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => {
+                  setGateway((prev) => ({ ...prev, provider: p.id }));
+                  setTestResult(null);
+                }}
+                className={`p-3 rounded-2xl border text-left transition-all ${
+                  gateway.provider === p.id
+                    ? "bg-emerald-50/80 dark:bg-emerald-950/30 border-emerald-500 ring-1 ring-emerald-500"
+                    : "bg-slate-50 dark:bg-[#1f2225] border-slate-200 dark:border-[#2a2d31] hover:border-slate-300"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-xs font-extrabold text-slate-900 dark:text-slate-100">
+                    {p.title}
+                  </span>
+                  {"badge" in p && p.badge && (
+                    <span className="px-1.5 py-0.5 rounded-md text-[9px] font-bold bg-emerald-500 text-white">
+                      {p.badge}
+                    </span>
+                  )}
+                </div>
+                <span className="text-[10px] text-slate-500 dark:text-slate-400 block mt-0.5">
+                  {p.sub}
+                </span>
+              </button>
+            ))}
+          </div>
 
-            <div className="space-y-1">
-              <label className="text-[10px] font-bold uppercase text-slate-500">Permanent Access Token</label>
-              <div className="relative flex items-center">
-                <input
-                  type={showWaToken ? "text" : "password"}
-                  value={waConfig.accessToken}
-                  onChange={(e) => setWaConfig({ ...waConfig, accessToken: e.target.value })}
-                  placeholder="EAA..."
-                  className="w-full px-3.5 pr-10 py-2.5 rounded-xl font-mono"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowWaToken((v) => !v)}
-                  className="absolute right-2.5 p-1 text-slate-400"
+          {/* Green-API Quick Guide */}
+          {gateway.provider === "green_api" && (
+            <div className="p-4 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/50 space-y-2 text-xs text-emerald-900 dark:text-emerald-200">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="font-extrabold flex items-center gap-1.5">
+                  <QrCode className="w-4 h-4" />
+                  <span>1 Dəqiqəyə Şəxsi WhatsApp-ı QR Kodla Qoşun (Pulsuz):</span>
+                </span>
+                <a
+                  href="https://console.green-api.com/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-bold text-[11px] inline-flex items-center gap-1"
                 >
-                  {showWaToken ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
+                  <span>green-api.com aç</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
               </div>
+              <ol className="list-decimal pl-5 space-y-1 text-[11px] leading-relaxed">
+                <li>
+                  <b>console.green-api.com</b> saytında pulsuz qeydiyyatdan keçin və <b>"Create an instance" → Developer (Free)</b> seçin.
+                </li>
+                <li>
+                  Açılan səhifədə <b>QR kodu</b> öz WhatsApp tətbiqinizdən (<i>Qoşulmuş Cihazlar / Linked Devices</i>) skan edin.
+                </li>
+                <li>
+                  Həmin səhifədəki <b>apiUrl</b>, <b>idInstance</b> və <b>apiTokenInstance</b> kodlarını aşağıya yapışdırıb <b>Yadda Saxla</b> basın!
+                </li>
+              </ol>
             </div>
+          )}
 
-            <div className="space-y-1">
-              <label className="text-[10px] font-bold uppercase text-slate-500">Meta Təsdiqlənmiş Şablon Adı (Template)</label>
-              <input
-                type="text"
-                value={waConfig.templateName}
-                onChange={(e) => setWaConfig({ ...waConfig, templateName: e.target.value })}
-                placeholder="Məs: ayvelin_endirim_2026"
-                className="w-full px-3.5 py-2.5 rounded-xl font-mono"
-              />
-            </div>
+          {/* Dynamic Provider Form */}
+          <form onSubmit={handleSaveGateway} className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+            {gateway.provider === "green_api" && (
+              <>
+                <div className="md:col-span-2 space-y-1">
+                  <label className="text-[10px] font-bold uppercase text-slate-500">
+                    API URL (apiUrl)
+                  </label>
+                  <input
+                    type="url"
+                    value={gateway.greenApiUrl || "https://api.green-api.com"}
+                    onChange={(e) => setGateway({ ...gateway, greenApiUrl: e.target.value })}
+                    placeholder="https://7103.api.greenapi.com"
+                    className="w-full px-3.5 py-2.5 rounded-xl font-mono"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold uppercase text-slate-500">
+                    Instance ID (idInstance)
+                  </label>
+                  <input
+                    type="text"
+                    value={gateway.greenIdInstance || ""}
+                    onChange={(e) => setGateway({ ...gateway, greenIdInstance: e.target.value })}
+                    placeholder="Məs: 7103123456"
+                    className="w-full px-3.5 py-2.5 rounded-xl font-mono"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold uppercase text-slate-500">
+                    API Token (apiTokenInstance)
+                  </label>
+                  <div className="relative flex items-center">
+                    <input
+                      type={showSecret ? "text" : "password"}
+                      value={gateway.greenApiToken || ""}
+                      onChange={(e) => setGateway({ ...gateway, greenApiToken: e.target.value })}
+                      placeholder="Token..."
+                      className="w-full px-3.5 pr-10 py-2.5 rounded-xl font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowSecret((v) => !v)}
+                      className="absolute right-2.5 p-1 text-slate-400"
+                    >
+                      {showSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
 
-            <div className="space-y-1">
-              <label className="text-[10px] font-bold uppercase text-slate-500">Dil Kodu</label>
-              <input
-                type="text"
-                value={waConfig.languageCode}
-                onChange={(e) => setWaConfig({ ...waConfig, languageCode: e.target.value })}
-                placeholder="az və ya en_US"
-                className="w-full px-3.5 py-2.5 rounded-xl font-mono"
-              />
-            </div>
+            {gateway.provider === "ultramsg" && (
+              <>
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold uppercase text-slate-500">
+                    UltraMsg Instance ID
+                  </label>
+                  <input
+                    type="text"
+                    value={gateway.ultramsgInstanceId || ""}
+                    onChange={(e) => setGateway({ ...gateway, ultramsgInstanceId: e.target.value })}
+                    placeholder="Məs: instance12345"
+                    className="w-full px-3.5 py-2.5 rounded-xl font-mono"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold uppercase text-slate-500">
+                    UltraMsg Token
+                  </label>
+                  <div className="relative flex items-center">
+                    <input
+                      type={showSecret ? "text" : "password"}
+                      value={gateway.ultramsgToken || ""}
+                      onChange={(e) => setGateway({ ...gateway, ultramsgToken: e.target.value })}
+                      placeholder="Token..."
+                      className="w-full px-3.5 pr-10 py-2.5 rounded-xl font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowSecret((v) => !v)}
+                      className="absolute right-2.5 p-1 text-slate-400"
+                    >
+                      {showSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
 
-            <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-3 pt-2">
+            {gateway.provider === "evolution" && (
+              <>
+                <div className="md:col-span-2 space-y-1">
+                  <label className="text-[10px] font-bold uppercase text-slate-500">
+                    Evolution API Server URL
+                  </label>
+                  <input
+                    type="url"
+                    value={gateway.evolutionBaseUrl || ""}
+                    onChange={(e) => setGateway({ ...gateway, evolutionBaseUrl: e.target.value })}
+                    placeholder="https://wa.sizinserver.com"
+                    className="w-full px-3.5 py-2.5 rounded-xl font-mono"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold uppercase text-slate-500">
+                    Instance Adı
+                  </label>
+                  <input
+                    type="text"
+                    value={gateway.evolutionInstance || ""}
+                    onChange={(e) => setGateway({ ...gateway, evolutionInstance: e.target.value })}
+                    placeholder="ayvelin"
+                    className="w-full px-3.5 py-2.5 rounded-xl font-mono"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold uppercase text-slate-500">
+                    API Key
+                  </label>
+                  <div className="relative flex items-center">
+                    <input
+                      type={showSecret ? "text" : "password"}
+                      value={gateway.evolutionApiKey || ""}
+                      onChange={(e) => setGateway({ ...gateway, evolutionApiKey: e.target.value })}
+                      placeholder="API Key..."
+                      className="w-full px-3.5 pr-10 py-2.5 rounded-xl font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowSecret((v) => !v)}
+                      className="absolute right-2.5 p-1 text-slate-400"
+                    >
+                      {showSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {gateway.provider === "meta_cloud" && (
+              <>
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold uppercase text-slate-500">
+                    Phone Number ID
+                  </label>
+                  <input
+                    type="text"
+                    value={gateway.metaPhoneNumberId || ""}
+                    onChange={(e) => setGateway({ ...gateway, metaPhoneNumberId: e.target.value })}
+                    placeholder="Məs: 109876543210987"
+                    className="w-full px-3.5 py-2.5 rounded-xl font-mono"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold uppercase text-slate-500">
+                    Permanent Access Token
+                  </label>
+                  <div className="relative flex items-center">
+                    <input
+                      type={showSecret ? "text" : "password"}
+                      value={gateway.metaAccessToken || ""}
+                      onChange={(e) => setGateway({ ...gateway, metaAccessToken: e.target.value })}
+                      placeholder="EAA..."
+                      className="w-full px-3.5 pr-10 py-2.5 rounded-xl font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowSecret((v) => !v)}
+                      className="absolute right-2.5 p-1 text-slate-400"
+                    >
+                      {showSecret ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[10px] font-bold uppercase text-slate-500">
+                    Mesaj Rejimi
+                  </label>
+                  <select
+                    value={gateway.metaMode || "template"}
+                    onChange={(e) =>
+                      setGateway({ ...gateway, metaMode: e.target.value as "template" | "text" })
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-[#1f2225] border border-slate-200 dark:border-[#2a2d31]"
+                  >
+                    <option value="template">Təsdiqlənmiş Şablon (Template)</option>
+                    <option value="text">Sərbəst Mətn (24 saatlıq sessiya)</option>
+                  </select>
+                </div>
+                {gateway.metaMode !== "text" && (
+                  <>
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-bold uppercase text-slate-500">
+                        Template Adı
+                      </label>
+                      <input
+                        type="text"
+                        value={gateway.metaTemplateName || ""}
+                        onChange={(e) =>
+                          setGateway({ ...gateway, metaTemplateName: e.target.value })
+                        }
+                        placeholder="ayvelin_endirim_2026"
+                        className="w-full px-3.5 py-2.5 rounded-xl font-mono"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="text-[10px] font-bold uppercase text-slate-500">
+                        Dil Kodu
+                      </label>
+                      <input
+                        type="text"
+                        value={gateway.metaLanguageCode || "az"}
+                        onChange={(e) =>
+                          setGateway({ ...gateway, metaLanguageCode: e.target.value })
+                        }
+                        placeholder="az və ya en_US"
+                        className="w-full px-3.5 py-2.5 rounded-xl font-mono"
+                      />
+                    </div>
+                  </>
+                )}
+              </>
+            )}
+
+            <div className="md:col-span-2 flex flex-wrap items-center gap-2.5 pt-2">
               <button
                 type="submit"
-                className="px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 font-bold text-xs"
+                disabled={savingGateway}
+                className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-1.5 disabled:opacity-50"
               >
-                API Parametrlərini Yadda Saxla
+                <Save className="w-4 h-4" />
+                <span>{savingGateway ? "Saxlanılır..." : "Yadda Saxla (Buludda)"}</span>
               </button>
 
               <button
                 type="button"
-                disabled={cloudSending}
-                onClick={handleRunCloudBulkCampaign}
-                className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center gap-2 disabled:opacity-50"
+                disabled={testingGateway}
+                onClick={handleTestGateway}
+                className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-[#25282c] dark:hover:bg-[#2f3338] text-slate-800 dark:text-slate-100 font-bold text-xs flex items-center gap-1.5 disabled:opacity-50"
               >
-                {cloudSending ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-                <span>Seçilmiş {bulkTargets.length} Müştəriyə Avtomatik Göndər</span>
+                <RefreshCw className={`w-4 h-4 ${testingGateway ? "animate-spin" : ""}`} />
+                <span>{testingGateway ? "Yoxlanılır..." : "Bağlantını Yoxla"}</span>
               </button>
             </div>
           </form>
 
-          {cloudProgress && (
-            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-[#1f2225] border border-slate-200/70 dark:border-[#2a2d31] space-y-2">
-              <div className="text-xs font-bold">
-                Göndəriş Statusu: Uğurlu {cloudProgress.sent} • Xətalı {cloudProgress.failed} / {cloudProgress.total}
-              </div>
-              {cloudLogs.length > 0 && (
-                <div className="max-h-48 overflow-y-auto space-y-1 text-[11px] font-mono">
-                  {cloudLogs.map((l, idx) => (
-                    <div key={idx} className={l.ok ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}>
-                      {l.ok ? "✓" : "✗"} {l.name} ({l.phone}) — {l.detail}
-                    </div>
-                  ))}
-                </div>
-              )}
+          {testResult && (
+            <div
+              className={`p-3.5 rounded-2xl border text-xs ${
+                testResult.ok
+                  ? "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200"
+                  : "bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200"
+              }`}
+            >
+              <div className="font-extrabold">{testResult.statusLabel}</div>
+              <div className="text-[11px] mt-0.5">{testResult.detail}</div>
             </div>
           )}
         </div>

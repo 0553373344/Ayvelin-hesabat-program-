@@ -196,6 +196,27 @@ export interface LoyaltyReward {
   description?: string;
 }
 
+export interface WhatsAppGatewayConfig {
+  provider: "green_api" | "ultramsg" | "evolution" | "meta_cloud";
+  // Green-API (Personal WhatsApp QR — free developer plan available)
+  greenApiUrl?: string;
+  greenIdInstance?: string;
+  greenApiToken?: string;
+  // UltraMsg (Personal WhatsApp QR)
+  ultramsgInstanceId?: string;
+  ultramsgToken?: string;
+  // Evolution API (Self-hosted WhatsApp QR)
+  evolutionBaseUrl?: string;
+  evolutionInstance?: string;
+  evolutionApiKey?: string;
+  // Official Meta WhatsApp Cloud API
+  metaPhoneNumberId?: string;
+  metaAccessToken?: string;
+  metaMode?: "template" | "text";
+  metaTemplateName?: string;
+  metaLanguageCode?: string;
+}
+
 export interface Settings {
   id: string; // e.g. "general"
   businessName: string;
@@ -218,6 +239,7 @@ export interface Settings {
   columbaLastSyncAt?: string;
   columbaSyncStockToProducts?: boolean;
   columbaDateFilter?: "today_created" | "today_all" | "recent";
+  whatsappGateway?: WhatsAppGatewayConfig;
 }
 
 export interface Toast {
